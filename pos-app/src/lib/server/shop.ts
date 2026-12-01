@@ -61,7 +61,8 @@ export async function requireApi(): Promise<ApiCtx> {
   const allowed = await allowedBranches(shop.id, s.employee);
   if (!branch || !allowed.some((b) => b.id === branch!.id)) {
     branch = allowed[0] ?? null;
-    if (!branch) throw new ApiError(403, "บัญชีนี้ยังไม่ได้ผูกกับสาขาที่เปิดอยู่ ติดต่อเจ้าของร้าน", "forbidden");
+    // สาขาที่ผูกไว้ถูกปิดหมด: ให้หน้าจอออกจากระบบเครื่องนี้ (code แยก ไม่ใช่ forbidden ทั่วไป)
+    if (!branch) throw new ApiError(403, "บัญชีนี้ยังไม่ได้ผูกกับสาขาที่เปิดอยู่ ติดต่อเจ้าของร้าน", "no_branch");
     await db.posSession.update({ where: { id: s.session.id }, data: { branchId: branch.id } });
   }
   return {

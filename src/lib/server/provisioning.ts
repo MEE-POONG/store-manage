@@ -212,9 +212,19 @@ async function execute(job: ProvisioningJob) {
 }
 
 /** admin กด retry: งานที่ failed ของร้านนี้กลับไปรอทำทันที (นับครั้งใหม่) */
+/**
+ * ทีมงานกด "ส่งงานให้ POS ใหม่": งานที่ล้มเหลวกลับมารอส่ง (เริ่มนับครั้งใหม่)
+ * และงานที่รอลองใหม่ตาม backoff ถูกเลื่อนมาส่งทันที (เดิมกดไม่ได้จนกว่างานจะ failed)
+ */
 export async function retryFailedJobs(tx: Prisma.TransactionClient, tenantId: string) {
-  return tx.provisioningJob.updateMany({
+  const now = new Date();
+  const failed = await tx.provisioningJob.updateMany({
     where: { tenantId, status: "failed" },
-    data: { status: "pending", attempts: 0, nextRunAt: new Date() },
+    data: { status: "pending", attempts: 0, nextRunAt: now },
   });
+  const waiting = await tx.provisioningJob.updateMany({
+    where: { tenantId, status: "pending", nextRunAt: { gt: now } },
+    data: { nextRunAt: now },
+  });
+  return { count: failed.count + waiting.count };
 }

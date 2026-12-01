@@ -13,6 +13,14 @@ export function normalizeSlug(input: string): string {
     .slice(0, 30);
 }
 
+/**
+ * ค่าในช่องขณะพิมพ์: แปลงแค่ตัวพิมพ์ใหญ่และช่องว่าง ไม่ตัดขีด/ตัวอักษรที่ใช้ไม่ได้ทิ้ง
+ * (normalizeSlug ตัดขีดท้ายทุกครั้งที่กดแป้น จึงพิมพ์ "mt-shop1" ไม่ได้) ให้ validateSlugFormat บอกว่าผิดตรงไหนแทน
+ */
+export function slugInput(input: string): string {
+  return input.toLowerCase().replace(/\s+/g, "-").slice(0, 40);
+}
+
 /** คืนข้อความผิดพลาด หรือ null ถ้ารูปแบบถูกต้อง */
 export function validateSlugFormat(slug: string): string | null {
   if (slug.length < 3) return "ต้องมีอย่างน้อย 3 ตัวอักษร";

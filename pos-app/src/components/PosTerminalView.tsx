@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePOS } from "@/context/POSContext";
+import { getTodayDateKey, usePOS } from "@/context/POSContext";
 import { computeTotals } from "@/lib/shared/money";
 import OnboardingChecklist from "@/components/shell/OnboardingChecklist";
+import PromptPayQr from "@/components/shell/PromptPayQr";
 import { PaymentMethod, Product, SaleOrder } from "@/types/pos";
 import ReceiptModal from "@/components/ReceiptModal";
 import ProductImage from "@/components/ProductImage";
@@ -50,6 +51,8 @@ export default function PosTerminalView({ onGoto }: { onGoto?: (tab: "inventory"
     resumeHeldOrder,
     removeHeldOrder,
     completeSale,
+    getCashDrawerForDate,
+    notify,
   } = usePOS();
   const [paying, setPaying] = useState(false);
 
@@ -239,8 +242,13 @@ export default function PosTerminalView({ onGoto }: { onGoto?: (tab: "inventory"
     }
   };
 
+  const drawerClosed = getCashDrawerForDate(getTodayDateKey()).status === "closed";
   const openCheckoutModal = () => {
     if (cart.length === 0) return;
+    if (drawerClosed) {
+      notify("ปิดกะของวันนี้แล้ว ขายต่อไม่ได้ ให้ผู้จัดการหรือเจ้าของร้านเปิดกะอีกครั้งที่ปุ่มลิ้นชัก");
+      return;
+    }
     setPaymentMethod("cash");
     setCashReceivedInput(String(Math.ceil(netTotal)));
     setCustomerPhone("");
@@ -1010,13 +1018,8 @@ export default function PosTerminalView({ onGoto }: { onGoto?: (tab: "inventory"
                   <div className="mb-2 rounded-xl bg-indigo-900 px-4 py-1 text-xs font-bold tracking-wider text-white">
                     THAI QR PAYMENT • PROMPTPAY
                   </div>
-                  {/* Simulated QR Code Visual */}
-                  <div className="my-2 flex h-40 w-40 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-300 bg-white p-3 shadow-sm">
-                    <QrCode className="h-24 w-24 text-slate-800" />
-                    <span className="mt-1 font-mono text-[10px] text-slate-500">
-                      ID: {settings.promptPayId}
-                    </span>
-                  </div>
+                  {/* QR พร้อมเพย์จริงของร้าน ใส่ยอดของบิลนี้ */}
+                  <PromptPayQr promptPayId={settings.promptPayId} amount={netTotal} />
                   <p className="text-xs font-semibold text-slate-800">
                     {settings.storeName}
                   </p>
@@ -1026,6 +1029,7 @@ export default function PosTerminalView({ onGoto }: { onGoto?: (tab: "inventory"
                       ฿{netTotal.toFixed(2)}
                     </strong>
                   </p>
+                  <p className="mt-1 text-[11px] text-slate-500">ตรวจว่าเงินเข้าบัญชีร้านแล้ว (สลิปหรือแจ้งเตือนธนาคาร) ก่อนกดยืนยัน</p>
                 </div>
               )}
 

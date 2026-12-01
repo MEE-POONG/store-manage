@@ -50,6 +50,8 @@ export default async function AdminTenantDetailPage(props: { params: Promise<{ i
     }
   }
   const failedJobs = jobs.filter((j) => j.status === "failed").length;
+  // งานที่ล้มเหลว + งานที่รอลองใหม่ (backoff) กด "ส่งงานให้ POS ใหม่" ให้ส่งทันทีได้ทั้งคู่
+  const retryableJobs = jobs.filter((j) => j.status === "failed" || j.status === "pending").length;
   const sub = t.subscriptions[0];
   const plan = getPlan(sub?.planCode);
   const pr = t.profile;
@@ -74,7 +76,7 @@ export default async function AdminTenantDetailPage(props: { params: Promise<{ i
           status={t.status}
           hasPeriod={Boolean(sub?.currentPeriodEnd)}
           notes={t.notes ?? ""}
-          failedJobs={failedJobs}
+          retryableJobs={retryableJobs}
           allowed={{
             suspend: can(admin.role, "tenant.suspend"),
             resume: can(admin.role, "tenant.resume"),

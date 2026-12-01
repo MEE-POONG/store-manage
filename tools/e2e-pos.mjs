@@ -329,6 +329,48 @@ async function main() {
   check("I4 คำขอจากเว็บอื่น (Origin ไม่ตรง) -> 403", r.status === 403, short(r));
   await internal("POST", `/internal/v1/tenants/${otherId}/cancel`, { reason: "e2e cleanup" });
 
+  // ---------- R. บั๊กจากรอบทดสอบ 173 เคส (กันไม่ให้กลับมา) ----------
+  let ob = (await req(POS, "GET", "/api/pos/bootstrap", { jar: owner })).json;
+  r = await rpc(owner, "settings.update", { ...ob.settings, phone: "029999999" });
+  check("R1 (D-03) แก้เบอร์ร้านแล้วฟอร์มแสดงเบอร์ใหม่", r.status === 200 && r.json?.data?.settings.phone === "029999999", short(r));
+  r = await rpc(owner, "settings.update", { ...ob.settings, promptPayId: "12345" });
+  check("R2 หมายเลขพร้อมเพย์ผิดรูปแบบถูกปฏิเสธ", r.status === 422, short(r));
+  r = await rpc(owner, "settings.update", { ...ob.settings, phone: "029999999", promptPayId: "081-234-5678" });
+  check("R3 หมายเลขพร้อมเพย์ที่ถูกต้องบันทึกเป็นตัวเลขล้วน", r.status === 200 && r.json?.data?.settings.promptPayId === "0812345678", short(r));
+  const drB01 = await posDb.cashDrawer.findFirst({ where: { branchId: boot.branch.id } });
+  check("R4 (H-03) รายการเงินเข้าลิ้นชักเก็บชื่อผู้ทำ", drB01?.movements?.[0]?.performedBy === "แคชเชียร์ 1", JSON.stringify(drB01?.movements));
+  r = await rpc(cashier, "sale.create", { clientRef: crypto.randomBytes(12).toString("hex"), items: [{ productId: pA.id, quantity: 1 }], paymentMethod: "promptpay" });
+  check("R5 ปิดกะวันนี้แล้ว (F-08) ขายต่อไม่ได้", r.status === 409 && r.json?.code === "drawer_closed", short(r));
+  r = await rpc(owner, "branch.save", { id: b2, name: "สาขาสยาม", address: "สยาม", phone: "", isActive: false });
+  check("R6 ปิดสาขา B02 ที่พนักงาน EMP-003 ผูกไว้สาขาเดียว", r.status === 200, short(r));
+  r = await rpc(c2, "drawer.addMovement", { type: "in", amount: 1 });
+  check("R7 (K-08) เครื่องพนักงานที่ค้าง login ได้ code no_branch (หน้าจอพาออกจากระบบ)", r.status === 403 && r.json?.code === "no_branch", short(r));
+  r = await req(POS, "GET", "/", { jar: c2 });
+  const loc1 = r.headers.get("location") || "";
+  check("R8 (K-08) หน้าร้านส่งไป /auth/signout ไม่ใช่ /login", [303, 307].includes(r.status) && loc1.includes("/auth/signout?reason=branch"), short(r) + " " + loc1);
+  r = await req(POS, "GET", "/auth/signout?reason=branch", { jar: c2 });
+  check("R9 (K-08) signout ลบ session แล้วไป /login?error=branch", r.status === 303 && (r.headers.get("location") || "").includes("/login?error=branch") && !c2.c.pos_sid, short(r));
+  r = await req(POS, "GET", "/login?error=branch", { jar: c2 });
+  check("R10 (K-08) หน้า login แสดงได้ ไม่วนรีไดเรกต์", r.status === 200 && r.text.includes("ยังไม่ได้ผูกกับสาขาที่เปิดอยู่"), short(r));
+  r = await req(POS, "GET", "/", { jar: c2 });
+  check("R11 (K-08) เข้า / อีกครั้งไปหน้า login ตามปกติ", [307, 308].includes(r.status) && (r.headers.get("location") || "").endsWith("/login"), short(r));
+  await rpc(owner, "branch.save", { id: b2, name: "สาขาสยาม", address: "สยาม", phone: "", isActive: true });
+  if (process.env.E2E_ADMIN_EMAIL && process.env.E2E_ADMIN_PASSWORD) {
+    const adm = new Jar();
+    r = await req(RENTAL, "POST", "/api/admin/login", { jar: adm, body: { email: process.env.E2E_ADMIN_EMAIL, password: process.env.E2E_ADMIN_PASSWORD } });
+    const job = await rental.provisioningJob.create({
+      data: { tenantId: tenant.id, action: "update_plan", payload: {}, status: "pending", attempts: 3, nextRunAt: new Date(Date.now() + 3600e3) },
+    });
+    r = await req(RENTAL, "POST", `/api/admin/tenants/${tenant.id}/actions`, { jar: adm, body: { action: "retry", reason: "e2e: ส่งงานที่รอลองใหม่ทันที" } });
+    let jobNow = null;
+    for (let i = 0; i < 20; i++) {
+      await sleep(500);
+      jobNow = await rental.provisioningJob.findUnique({ where: { id: job.id } });
+      if (jobNow?.status === "done") break;
+    }
+    check("R12 (Q-04) กดส่งงานให้ POS ใหม่ได้ตอนงานรอลองใหม่ แล้วงานส่งสำเร็จทันที", r.status === 200 && jobNow?.status === "done", `${short(r)} job=${jobNow?.status}`);
+  } else console.log("- R12 (Q-04) ข้าม: ตั้ง E2E_ADMIN_EMAIL / E2E_ADMIN_PASSWORD (admin ที่ไม่ได้เปิด 2FA บนฐานข้อมูลทดสอบ) เพื่อทดสอบ");
+
   // ---------- K. พร้อมเพย์ล้มเหลวต้องไม่บอกว่า "บัตรถูกปฏิเสธ" ----------
   const buyer2 = new Jar();
   const s2 = await req(RENTAL, "POST", "/api/signup", {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { PLANS, formatBaht, priceFor, type BillingCycle, type Plan, type PlanId } from "@/lib/saas/plans";
-import { normalizeSlug } from "@/lib/saas/slug";
+import { normalizeSlug, slugInput } from "@/lib/saas/slug";
 import {
   EMPTY_SIGNUP,
   SHOP_TYPES,
@@ -225,7 +225,7 @@ export default function SignupForm({
                 <input
                   className="min-w-0 flex-1 bg-slate-50 px-1 py-2.5 text-sm font-bold outline-none"
                   value={v.slug}
-                  onChange={(e) => set("slug", normalizeSlug(e.target.value))}
+                  onChange={(e) => set("slug", slugInput(e.target.value))}
                   placeholder="somchai-mart"
                 />
                 <span className="flex items-center bg-slate-50 pr-3 text-sm text-slate-400">

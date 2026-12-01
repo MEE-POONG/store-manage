@@ -98,7 +98,8 @@ export async function createTenant(input: Json, requestId: string | null): Promi
         });
         // สาขาที่ 1 = B01 (ร้านเปล่า: ไม่มีสินค้า/หมวดหมู่/บิล)
         const branch = await tx.branch.create({
-          data: { shopId: shop.id, no: 1, code: "B01", name: s(fb.name, 80) || "สาขาหลัก", phone: s(st.phone, 30) },
+          // เบอร์/ที่อยู่สาขาเว้นว่าง = ใช้ของร้าน (ไม่คัดลอก ไม่งั้นแก้เบอร์ร้านแล้วใบเสร็จยังเป็นเบอร์เดิม)
+          data: { shopId: shop.id, no: 1, code: "B01", name: s(fb.name, 80) || "สาขาหลัก" },
         });
         await tx.employee.create({
           data: {

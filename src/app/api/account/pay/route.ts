@@ -29,6 +29,7 @@ export async function POST(req: NextRequest) {
       useSavedCard: body.useSavedCard === true,
       mockOutcome: isMockMode() && !body.useSavedCard ? (body.outcome === "fail" ? "fail" : "success") : undefined,
       returnUri: `${originFromHeaders(req.headers)}${returnPath}`,
+      expectedAmount: Number.isInteger(body.expectedAmount) ? body.expectedAmount : undefined,
     });
     return NextResponse.json({ ok: true, ...v });
   } catch (e) {

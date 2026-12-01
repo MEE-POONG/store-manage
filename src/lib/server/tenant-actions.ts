@@ -103,7 +103,7 @@ export async function runTenantAction(
       }
       case "retry": {
         const r = await retryFailedJobs(tx, tenant.id);
-        if (r.count === 0) throw new ActionError("ไม่มีงานส่งให้ POS ที่ล้มเหลว");
+        if (r.count === 0) throw new ActionError("ไม่มีงานส่งให้ POS ที่ล้มเหลวหรือรอส่ง");
         await log({ failedJobs: r.count }, { retried: r.count });
         return { retried: r.count };
       }

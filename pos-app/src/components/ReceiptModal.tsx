@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { SaleOrder, StoreSettings } from "@/types/pos";
 import { CheckCircle2, Printer, X } from "lucide-react";
 
@@ -22,7 +23,9 @@ export default function ReceiptModal({
   settings,
   onClose,
 }: ReceiptModalProps) {
-  if (!sale) return null;
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!sale || !mounted) return null;
   // ร้านจด VAT + มีเลขผู้เสียภาษี = ใบกำกับภาษีอย่างย่อ, ไม่จด = ใบเสร็จรับเงินธรรมดา
   const isTaxInvoice = settings.vatRegistered && !!settings.taxId && sale.vatRate > 0;
   const rdBranch = settings.rdBranchCode && settings.rdBranchCode !== "00000" ? `สาขาที่ ${settings.rdBranchCode}` : "สำนักงานใหญ่";
@@ -39,9 +42,10 @@ export default function ReceiptModal({
     window.print();
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-      <div className="relative flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+  // แสดงผ่าน portal ที่ body: ตอนพิมพ์ globals.css ซ่อนทุกอย่างนอก .receipt-portal (หน้าขายด้านหลังไม่ติดไปด้วย)
+  return createPortal(
+    <div className="receipt-portal fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm print:static print:block print:bg-white print:p-0 print:backdrop-blur-none">
+      <div className="relative flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:max-w-none print:overflow-visible print:rounded-none print:shadow-none">
         {/* Top Action Bar (Hidden when printing) */}
         <div className="flex items-center justify-between border-b border-slate-100 bg-emerald-50/70 px-5 py-3.5 print:hidden">
           <div className="flex items-center gap-2 text-emerald-700">
@@ -57,7 +61,7 @@ export default function ReceiptModal({
         </div>
 
         {/* Printable Thermal Receipt Body */}
-        <div className="overflow-y-auto p-6 font-mono text-sm text-slate-800 print:p-2">
+        <div className="overflow-y-auto p-6 font-mono text-sm text-slate-800 print:overflow-visible print:p-2">
           <div className="mx-auto max-w-xs">
             {/* Store Header */}
             <div className="text-center">
@@ -67,8 +71,12 @@ export default function ReceiptModal({
               <p className="text-xs text-slate-500">
                 สาขาที่ {settings.branchNo} · {settings.branchName}
               </p>
-              {settings.address && <p className="mt-1 text-xs text-slate-500">{settings.address}</p>}
-              {settings.phone && <p className="text-xs text-slate-500">โทร: {settings.phone}</p>}
+              {(settings.branchAddress || settings.address) && (
+                <p className="mt-1 text-xs text-slate-500">{settings.branchAddress || settings.address}</p>
+              )}
+              {(settings.branchPhone || settings.phone) && (
+                <p className="text-xs text-slate-500">โทร: {settings.branchPhone || settings.phone}</p>
+              )}
               {settings.taxId && (
                 <p className="text-xs text-slate-500">
                   เลขประจำตัวผู้เสียภาษี: {settings.taxId}
@@ -216,7 +224,7 @@ export default function ReceiptModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
-

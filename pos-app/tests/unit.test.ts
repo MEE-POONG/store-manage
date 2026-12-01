@@ -70,3 +70,31 @@ test("PIN เก็บเป็น hash และตรวจได้", () => {
   assert.equal(verifyPin("2469", h), false);
   assert.equal(verifyPin("12", h), false);
 });
+
+// ---------- QR พร้อมเพย์ (ก่อนขึ้นจริง: เดิมเป็นรูปตัวอย่าง) ----------
+import { crc16, normalizePromptPayId, promptPayPayload } from "../src/lib/shared/promptpay";
+
+test("CRC16 ของ Thai QR ตรงค่ามาตรฐาน CCITT-FALSE", () => {
+  assert.equal(crc16("123456789"), "29B1");
+});
+
+test("QR พร้อมเพย์จากเบอร์มือถือ + ยอดเงิน", () => {
+  const p = promptPayPayload("081-234-5678", 46);
+  assert.ok(p.startsWith("000201010212"));
+  assert.ok(p.includes("0016A000000677010111" + "01130066812345678"));
+  assert.ok(p.includes("5303764") && p.includes("540546.00") && p.includes("5802TH"));
+  assert.equal(p.slice(-4), crc16(p.slice(0, -4)));
+});
+
+test("QR พร้อมเพย์จากเลขผู้เสียภาษี และไม่มียอด = QR แบบใช้ซ้ำ", () => {
+  const p = promptPayPayload("0105555555554");
+  assert.ok(p.startsWith("000201010211"));
+  assert.ok(p.includes("02130105555555554"));
+  assert.ok(!p.includes("5405"));
+});
+
+test("หมายเลขพร้อมเพย์ที่ใช้ไม่ได้", () => {
+  assert.equal(normalizePromptPayId("12345"), null);
+  assert.equal(normalizePromptPayId("1812345678"), null);
+  assert.throws(() => promptPayPayload("999"));
+});

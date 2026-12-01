@@ -114,8 +114,10 @@ export const toSettings = (shop: Shop, branch: DbBranch, cashierName: string): S
   taxpayerName: shop.store.taxpayerName,
   vatRegistered: shop.store.vatRegistered,
   rdBranchCode: shop.store.rdBranchCode,
-  phone: branch.phone || shop.store.phone,
-  address: branch.address || addressOf(shop),
+  // ข้อมูลร้าน (ฟอร์มตั้งค่าแก้ค่านี้) แยกจากของสาขา: ใบเสร็จใช้ของสาขาก่อนถ้ามี
+  phone: shop.store.phone,
+  address: addressOf(shop),
+  branchPhone: branch.phone,
   promptPayId: shop.store.promptPayId,
   vatRate: shop.store.vatRate,
   vatIncluded: shop.store.vatIncluded,

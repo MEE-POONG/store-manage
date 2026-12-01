@@ -144,6 +144,8 @@ export default function PayClient({
         planCode,
         method: method === "promptpay" ? "promptpay" : "card",
         useSavedCard: method === "saved",
+        // ยอดที่แสดงบนหน้านี้ (สตางค์) server ตัดยอดนี้เท่านั้น ถ้าไม่ตรงจะให้โหลดหน้าใหม่
+        expectedAmount: Math.round(amount * 100),
         ...extra,
       }),
     }).catch(() => null);
