@@ -1,0 +1,14 @@
+# ค่าสำหรับ docker-compose.prod.yml (Mongo บน server จริง)
+# คัดลอก: cp ops/env-mongo.example .env.mongo (ที่โฟลเดอร์หลักของโปรเจกต์) แล้วใส่รหัสผ่าน ห้าม commit (.env.mongo อยู่ใน .gitignore)
+# สร้างรหัสผ่าน: openssl rand -hex 24   (ใช้ตัวอักษร a-f 0-9 จะได้ไม่ต้อง encode ใน DATABASE_URL)
+# รหัสผ่านถูกใช้ตอนสร้างฐานข้อมูลครั้งแรกเท่านั้น แก้ภายหลังต้องเปลี่ยนใน Mongo ด้วย (ดู ops/mongo-init/01-app-user.js)
+MONGO_ROOT_USER=root
+MONGO_ROOT_PASSWORD=
+MONGO_APP_USER=plan_rental_app
+MONGO_APP_PASSWORD=
+MONGO_APP_DB=plan_rental
+# ผู้ใช้ของแอป POS (ฐานข้อมูลแยก)
+MONGO_POS_USER=sabaipos_pos_app
+MONGO_POS_PASSWORD=
+MONGO_POS_DB=sabaipos_pos
+MONGO_PORT=27017

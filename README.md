@@ -1,68 +1,52 @@
-# SabaiPOS — ระบบขายหน้าร้านและจัดการสต็อก (Retail & Minimart POS)
+# SabaiPOS — ระบบ POS ให้เช่าสำหรับร้านค้าไทย
 
-พัฒนาด้วย **Next.js (App Router) + TypeScript + Tailwind CSS + Lucide Icons** ออกแบบเน้น UI/UX สำหรับร้านค้าปลีกและมินิมาร์ท เก็บข้อมูลแบบ Persistence ใน `LocalStorage` พร้อมข้อมูลตัวอย่างเริ่มต้นครบชุด
+โปรเจกต์นี้มี 2 แอป (Next.js 15 + TypeScript + Tailwind) ใช้ MongoDB/Prisma คนละฐานข้อมูล คุยกันผ่านสัญญา v1 ([docs/pos-contract.yaml](docs/pos-contract.yaml))
 
-## ฟีเจอร์หลัก (Features)
+| แอป | โฟลเดอร์ | ที่อยู่ (บนเครื่อง) | ฐานข้อมูล |
+| --- | --- | --- | --- |
+| เว็บเช่าแพ็กเกจ: ราคา สมัคร ชำระเงิน ใบกำกับภาษี ต่ออายุ หลังบ้าน | โฟลเดอร์หลัก (`src/`) | `http://store-management.localhost:3000` | `plan_rental` |
+| แอป POS ของแต่ละร้าน: ขาย สต็อก บิล ลิ้นชัก พนักงาน สาขา | [`pos-app/`](pos-app/README.md) | `http://<slug>.localhost:3001` | `sabaipos_pos` |
 
-1. **หน้าขายหน้าร้าน (POS Cashier Terminal)** (`src/components/PosTerminalView.tsx`)
-   - รองรับการยิง **บาร์โค้ด (Barcode 13 หลัก)** หรือพิมพ์รหัส **SKU** แล้วกด `Enter` เพื่อเพิ่มลงตะกร้าทันที
-   - ปุ่ม **"ทดลองยิงบาร์โค้ด"** สำหรับจำลองการทำงานของเครื่องสแกนบาร์โค้ด
-   - กรองสินค้าตามหมวดหมู่ หรือกรองเฉพาะ **สินค้าสต็อกต่ำ**
-   - ระบบ **พักบิล (Hold Order)** และเรียกคืนบิลที่พักไว้
-   - ระบบส่วนลดท้ายบิล (บาท หรือ `%`) และคำนวณ VAT 7%
-   - รองรับการชำระเงินด้วย **เงินสด (พร้อมปุ่มธนบัตรด่วน & คำนวณเงินทอนอัตโนมัติ)**, **QR พร้อมเพย์**, **โอนเงิน**, และ **บัตรเครดิต**
-   - ออกใบเสร็จรับเงินอย่างย่อ (`src/components/ReceiptModal.tsx`) พร้อมสั่งพิมพ์ (`window.print()`)
+ลำดับการใช้งานจริง: ลูกค้าเลือกแพ็กเกจ -> สมัคร + ตั้งชื่อร้าน -> จ่ายเงิน -> ระบบออกใบกำกับภาษีและสร้างร้านในแอป POS -> พาเข้าร้านทันที
+-> เจ้าของเพิ่มสินค้า/พนักงาน/สาขาได้ตามลิมิตของแพ็กเกจ (อัปเกรดแล้วลิมิตใหม่มีผลทันที ค้างชำระเกินกำหนดร้านถูกระงับ ข้อมูลไม่หาย)
 
-2. **ระบบคลังสินค้าและสต็อก (Inventory & Stock Management)** (`src/components/InventoryView.tsx`)
-   - เพิ่ม/แก้ไข/ลบสินค้า กำหนดราคาทุน ราคาขาย หน่วยนับ และจุดแจ้งเตือนสต็อกต่ำ (`Min Stock`)
-   - ปุ่มสุ่มสร้างรหัสบาร์โค้ดมาตรฐาน 13 หลัก (`885...`)
-   - ระบบ **ปรับสต็อก**: รับสินค้าเข้า (`+`), ตัดสต็อกเสีย/ออก (`-`), หรือตั้งยอดคงเหลือใหม่ (`=`)
-   - จัดการหมวดหมู่สินค้าพร้อมสีป้ายกำกับ
-   - ประวัติความเคลื่อนไหวสต็อก (Stock Movement Logs) บันทึกทุกการขาย การรับของเข้า และการยกเลิกบิล
-
-3. **ประวัติบิลขายและใบเสร็จ (Sales History)** (`src/components/SalesHistoryView.tsx`)
-   - ค้นหาบิลย้อนหลังตามเลขที่ใบเสร็จ (`INV-...`), ชื่อสินค้า, หรือเบอร์โทรลูกค้า
-   - ดูใบเสร็จย้อนหลังและสั่งพิมพ์ซ้ำได้
-   - ระบบ **ยกเลิกบิล (Void Bill)** พร้อมคืนจำนวนสินค้ากลับเข้าสต็อกอัตโนมัติ
-
-4. **แดชบอร์ดสรุปภาพรวม (Sales & Analytics Dashboard)** (`src/components/DashboardView.tsx`)
-   - สรุปยอดขายสุทธิ, กำไรขั้นต้น (Gross Profit & Margin %), ยอดซื้อเฉลี่ยต่อบิล
-   - อันดับสินค้าขายดี (Top Selling Products) และสัดส่วนช่องทางการชำระเงิน
-   - รายการแจ้งเตือนสินค้าใกล้หมด พร้อมปุ่ม **เติมสต็อกด่วน (+24)**
-
-5. **ตั้งค่าร้านค้าและจัดการข้อมูล (Store Settings)** (`src/components/SettingsView.tsx`)
-   - แก้ไขชื่อร้าน สาขา เลขประจำตัวผู้เสียภาษี เบอร์พร้อมเพย์ และอัตรา VAT
-   - สำรองข้อมูลทั้งหมดเป็นไฟล์ `.json` (Export JSON) หรือรีเซ็ตกลับเป็นข้อมูลตัวอย่างเริ่มต้น
-
-## เดโมระบบเช่าแพ็กเกจ (Plan Rental, Multi-tenant)
-
-แอป Next.js ตัวเดียวแยกเว็บตาม hostname ผ่าน `src/middleware.ts`
-
-| URL | หน้าที่ |
-| --- | --- |
-| `http://store-management.localhost:3000` | เว็บเช่าแพ็กเกจ: ราคา → สมัคร + ตั้งชื่อร้าน (slug) → ชำระเงิน |
-| `http://store-management.localhost:3000/admin` | หลังบ้าน: ร้านทั้งหมด, คำสั่งซื้อ, webhook log, ปุ่มล้างข้อมูลเดโม |
-| `http://<slug>.localhost:3000` | POS ของแต่ละร้าน (ต้องล็อกอินด้วยบัญชีเจ้าของ) |
-
-ขั้นตอนเดโม
-1. `npm install` แล้ว `npm run dev`
-2. เปิด `http://store-management.localhost:3000` (Chrome/Edge/Firefox รู้จัก `*.localhost` อยู่แล้ว ไม่ต้องแก้ไฟล์ hosts)
-3. เลือกแพ็กเกจ → กรอกชื่อร้านและ slug (เช็คชื่อซ้ำทันที) → กดไปหน้าชำระเงิน
-4. ชำระด้วยบัตรทดสอบ `4242 4242 4242 4242` (ผ่าน) หรือ `4000 0000 0000 0002` (ถูกปฏิเสธ) หรือแท็บพร้อมเพย์
-5. ระบบจำลอง gateway ยิง webhook (มีลายเซ็น HMAC) มาที่ `/api/webhooks/payment` → สร้างร้าน + บัญชีเจ้าของ → พาไปที่ `http://<slug>.localhost:3000` พร้อมล็อกอินให้อัตโนมัติ
-
-หมายเหตุ
-- ระบบชำระเงินเป็น **mock** ทั้งหมด (`src/lib/server/payments.ts`) เมื่อต่อของจริงให้แทนที่การสร้าง charge ด้วย Omise/Stripe และใช้การตรวจลายเซ็นของผู้ให้บริการ
-- ข้อมูลระบบเช่าเก็บที่ `data/db.json` (ไม่ถูก commit) โครงสร้าง tenants / users / orders / webhookEvents / sessions พร้อมย้ายไป PostgreSQL
-- ข้อมูล POS ของแต่ละร้านยังอยู่ใน localStorage ซึ่งแยกตาม subdomain อยู่แล้ว (ฝั่ง backend POS เป็นงานของอีกทีม)
-- ค่าตั้งค่าดูได้ที่ `.env.example`
-
-## การรันโปรเจกต์
+## เริ่มบนเครื่อง
 
 ```bash
 npm install
-npm run dev
+npm run db:up                                  # MongoDB ใน Docker
+cp .env.example .env.local                     # แล้วแก้ตามต้องการ
+cp pos-app/.env.example pos-app/.env.local     # POS_API_SECRET / POS_SIGNING_SECRET ต้องตรงกับ .env.local
+npm run db:setup && npm run pos:db:setup
+npm run dev          # เทอร์มินัล 1: เว็บเช่าแพ็กเกจ :3000
+npm run pos:dev      # เทอร์มินัล 2: แอป POS :3001
 ```
 
-เปิดเบราว์เซอร์ที่ `http://localhost:3000`
+เปิด `http://store-management.localhost:3000` (Chrome/Edge/Firefox รู้จัก `*.localhost` ไม่ต้องแก้ไฟล์ hosts)
+เลือกแพ็กเกจ -> สมัคร -> จ่ายด้วยบัตรทดสอบ `4242 4242 4242 4242` (ผ่าน) / `4000 0000 0000 0002` (ถูกปฏิเสธ) หรือพร้อมเพย์จำลอง -> เข้าร้านอัตโนมัติ
 
+## ทดสอบ
+
+```bash
+npm test                    # เทสต์หน่วย
+npm run pos:typecheck       # type ของแอป POS
+POS_API_URL=http://127.0.0.1:3001 npm run pos:contract-test   # แอป POS ตรงตามสัญญา
+npm run test:e2e            # ครบวงจรสองแอป (อ่านวิธีตั้งที่หัวไฟล์ tools/e2e-pos.mjs ใช้ฐานข้อมูลทดสอบเท่านั้น)
+```
+
+## รายละเอียดเว็บเช่าแพ็กเกจ
+
+แยกเว็บตาม hostname ใน `src/middleware.ts`: `store-management.<โดเมน>` = เว็บนี้, `<slug>.<โดเมน>` = ส่งต่อไปแอป POS ตาม `POS_APP_URL_TEMPLATE`
+
+| URL | หน้าที่ |
+| --- | --- |
+| `/` `/signup` `/checkout/...` | ราคา -> สมัคร + ตั้งชื่อร้าน (slug เช็คซ้ำทันที) -> ชำระเงิน (บัตร/พร้อมเพย์) |
+| `/account` | ร้านของฉัน: เข้าร้าน, จ่ายบิล, อัปเกรด/ดาวน์เกรด, ใบกำกับภาษี |
+| `/admin` | หลังบ้านทีมงาน: ร้าน การชำระเงิน คืนเงิน แพ็กเกจ webhook สถานะระบบ (บังคับ 2FA บน production) |
+
+เอกสาร
+- ค่าตั้งบนเครื่อง: `.env.example` · ฐานข้อมูล MongoDB บน Docker: `npm run db:up` แล้ว `npm run db:setup`
+- ชำระเงิน Omise / mock: [docs/payments-omise.md](docs/payments-omise.md) · ต่ออายุและตามหนี้: [docs/billing.md](docs/billing.md)
+- หลังบ้าน: [docs/admin.md](docs/admin.md) · สัญญากับแอป POS: [docs/pos-contract.yaml](docs/pos-contract.yaml), [docs/pos-requirements.md](docs/pos-requirements.md)
+- ขึ้นระบบจริง: [docs/deploy.md](docs/deploy.md) และ [docs/go-live-checklist.md](docs/go-live-checklist.md) (ตรวจความพร้อม: `npm run check:prod`)
+- แอป POS: [pos-app/README.md](pos-app/README.md)

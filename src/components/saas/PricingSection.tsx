@@ -3,15 +3,15 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Check } from "lucide-react";
-import { PLANS, formatBaht, type BillingCycle } from "@/lib/saas/plans";
+import { PLANS, formatBaht, type BillingCycle, type Plan } from "@/lib/saas/plans";
 
-export default function PricingSection() {
+export default function PricingSection({ plans = PLANS }: { plans?: Plan[] }) {
   const [cycle, setCycle] = useState<BillingCycle>("monthly");
   return (
     <section id="pricing" className="scroll-mt-20 bg-slate-50 py-20">
       <div className="mx-auto max-w-6xl px-4">
         <h2 className="text-center text-3xl font-extrabold tracking-tight">เลือกแพ็กเกจที่ใช่สำหรับร้านคุณ</h2>
-        <p className="mt-3 text-center text-slate-500">ราคารวม VAT แล้ว · ทุกแพ็กเกจทดลองใช้ฟรี 14 วัน</p>
+        <p className="mt-3 text-center text-slate-500">ราคารวม VAT แล้ว · ออกใบกำกับภาษีเต็มรูปได้</p>
 
         <div className="mt-8 flex justify-center">
           <div className="inline-flex rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-200">
@@ -35,7 +35,7 @@ export default function PricingSection() {
         </div>
 
         <div className="mt-10 grid gap-6 lg:grid-cols-3">
-          {PLANS.map((p) => {
+          {plans.map((p) => {
             const price = cycle === "yearly" ? p.yearlyPrice : p.monthlyPrice;
             return (
               <div

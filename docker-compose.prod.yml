@@ -1,0 +1,67 @@
+# MongoDB สำหรับ server จริง (เครื่องเดียว): เปิดรหัสผ่าน + replica set 1 โหนด (Prisma ต้องใช้ transaction)
+# ถ้าใช้ MongoDB Atlas ไม่ต้องใช้ไฟล์นี้ (ดู docs/deploy.md)
+#
+# ครั้งแรก:  cp ops/env-mongo.example .env.mongo  แล้วใส่รหัสผ่าน (openssl rand -hex 24)
+# เริ่ม:     docker compose -f docker-compose.prod.yml --env-file .env.mongo up -d --wait
+# หยุด:      docker compose -f docker-compose.prod.yml --env-file .env.mongo down      (ห้ามใส่ -v = ลบข้อมูลทั้งหมด)
+#
+# - เปิดพอร์ตเฉพาะ 127.0.0.1 (แอปบนเครื่องเดียวกันต่อได้ ภายนอกต่อไม่ได้)
+# - ครั้งแรกที่ volume ว่าง: สร้าง root user + ผู้ใช้ของแอป (ops/mongo-init/01-app-user.js) ให้เอง
+# - keyfile สำหรับ replica set สร้างเองครั้งแรกเก็บใน volume
+# - เว็บเช่าแพลนต่อด้วย: mongodb://<MONGO_APP_USER>:<MONGO_APP_PASSWORD>@127.0.0.1:<MONGO_PORT>/plan_rental?authSource=admin&replicaSet=rs0&directConnection=true
+# - แอป POS ต่อด้วย:      mongodb://<MONGO_POS_USER>:<MONGO_POS_PASSWORD>@127.0.0.1:<MONGO_PORT>/sabaipos_pos?authSource=admin&replicaSet=rs0&directConnection=true
+services:
+  mongo:
+    image: mongo:7
+    container_name: ${MONGO_CONTAINER_NAME:-plan-rental-mongo-prod}
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?ตั้ง MONGO_ROOT_PASSWORD ใน .env.mongo}
+      MONGO_APP_USER: ${MONGO_APP_USER:-plan_rental_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?ตั้ง MONGO_APP_PASSWORD ใน .env.mongo}
+      MONGO_APP_DB: ${MONGO_APP_DB:-plan_rental}
+      # ผู้ใช้ของแอป POS (ฐานข้อมูลแยก) ไม่ตั้ง = ไม่สร้าง
+      MONGO_POS_USER: ${MONGO_POS_USER:-}
+      MONGO_POS_PASSWORD: ${MONGO_POS_PASSWORD:-}
+      MONGO_POS_DB: ${MONGO_POS_DB:-sabaipos_pos}
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        KEY=/data/configdb/mongo.key
+        if [ ! -s "$$KEY" ]; then head -c 756 /dev/urandom | base64 -w 0 > "$$KEY"; fi
+        chown mongodb:mongodb "$$KEY"
+        chmod 400 "$$KEY"
+        exec docker-entrypoint.sh "$$@"
+      - mongo-entrypoint
+    command: ["mongod", "--replSet", "rs0", "--keyFile", "/data/configdb/mongo.key", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo-prod-data:/data/db
+      - mongo-prod-config:/data/configdb
+      - ./ops/mongo-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # ล็อกอินด้วย root จาก env ภายใน container (รหัสผ่านไม่อยู่ใน command line) ครั้งแรก initiate replica set ให้เอง
+      # healthy เมื่อเป็น primary ที่เขียนได้แล้วเท่านั้น
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "db.getSiblingDB('admin').auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD); try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }) } quit(db.hello().isWritablePrimary ? 0 : 1)"
+      interval: 5s
+      timeout: 15s
+      retries: 30
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  mongo-prod-data:
+  mongo-prod-config:

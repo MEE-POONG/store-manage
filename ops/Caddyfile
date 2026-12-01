@@ -1,0 +1,38 @@
+# Caddy: HTTPS อัตโนมัติ (Let's Encrypt) แล้วส่งต่อไปแอปบนเครื่องนี้
+#   store-management.tech.com  -> เว็บเช่าแพลน 127.0.0.1:3000
+#   <ชื่อร้าน>.tech.com         -> แอป POS     127.0.0.1:3001
+# 1) แก้โดเมนด้านล่างให้ตรงกับ PUBLIC_APP_URL / POS_APP_URL_TEMPLATE
+# 2) DNS: store-management.tech.com และ *.tech.com (wildcard) ชี้มาที่ server นี้ เปิดพอร์ต 80/443
+# 3) sudo cp ops/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+# Caddy ใส่ X-Forwarded-For เป็น IP จริงของผู้ใช้ให้เอง (แอปใช้ค่าตัวสุดท้ายนับจำนวนครั้ง/กันเดารหัสผ่าน)
+
+{
+	# ใบรับรองของหน้าร้านออกตอนมีคนเข้าครั้งแรก (on-demand) โดยถามแอป POS ก่อนว่ามีร้านนี้จริง
+	# ไม่ต้องใช้ DNS challenge / ใบรับรอง wildcard
+	on_demand_tls {
+		ask http://127.0.0.1:3001/api/tls-ask
+	}
+}
+
+store-management.tech.com {
+	encode zstd gzip
+
+	# (ไม่บังคับ) เปิดหลังบ้านเฉพาะ IP ของออฟฟิศ: เอา # ออกแล้วใส่ IP
+	# @admin_outside {
+	# 	path /admin /admin/* /api/admin/*
+	# 	not remote_ip 203.0.113.10
+	# }
+	# respond @admin_outside 403
+
+	reverse_proxy 127.0.0.1:3000
+}
+
+# หน้าร้านทุกร้าน (แอป POS) API ภายใน /internal/* ไม่เปิดสู่ภายนอก
+https://*.tech.com {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	respond /internal/* 404
+	reverse_proxy 127.0.0.1:3001
+}

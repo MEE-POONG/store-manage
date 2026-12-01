@@ -1,141 +1,371 @@
 import crypto from "node:crypto";
-import { mutate, newId, type CheckoutOrder } from "./db";
-import { TRIAL_DAYS } from "@/lib/saas/plans";
+import { Prisma, type Provider } from "@prisma/client";
+import { prisma } from "./prisma";
+import { withRetry } from "./tx-retry";
+import { addPeriod } from "./billing";
+import { enqueueJob, kickProvisioning } from "./provisioning";
+import { issueInvoice } from "./invoices";
+import { appUrl, mailFmt, sendMail } from "./mail";
+import { getPlan } from "@/lib/saas/plans";
+import { providerFor, type NormalizedCharge } from "./providers";
+import { buildMockEvent, newMockId, signMock, verifyMockSignature } from "./providers/mock";
 
 /**
- * Mock Payment Gateway — จำลองพฤติกรรมแบบ Omise/Stripe:
- * 1) สร้าง charge  2) gateway ยิง webhook กลับมาที่ /api/webhooks/payment (มีลายเซ็น HMAC)
- * 3) webhook handler เป็นคนสร้างร้าน + บัญชีเจ้าของ (เหมือนระบบจริง)
- * เมื่อต่อของจริง ให้แทนที่ createMockCharge ด้วย SDK ของ Omise/Stripe และตรวจลายเซ็นตามเอกสารผู้ให้บริการ
+ * ยืนยันผลการชำระเงิน (ใช้ร่วมกันทุก provider):
+ *   webhook (mock / Omise) -> recordEvent กันซ้ำ -> settlePayment
+ *   หน้า checkout poll / ตอบกลับทันทีตอนสร้าง charge -> settlePayment
+ * settlePayment ทำซ้ำได้ปลอดภัย: อัปเดต Payment แบบมีเงื่อนไข status = PENDING (ใครมาก่อนได้ทำ)
  */
 
-export const WEBHOOK_SECRET = process.env.PAYMENT_WEBHOOK_SECRET || "mock_whsec_dev_only";
+// ของเดิมที่ test/โค้ดอื่นยังเรียก (mock)
+export const sign = signMock;
+export const verifySignature = verifyMockSignature;
+export const newProviderId = newMockId;
+export const buildChargeEvent = (
+  payment: { id: string; amount: number; providerChargeId: string; method?: "CARD" | "PROMPTPAY" },
+  outcome: "success" | "fail"
+) => buildMockEvent({ id: payment.providerChargeId, amount: payment.amount, paymentId: payment.id }, outcome, payment.method ?? "CARD");
 
-export function sign(body: string): string {
-  return crypto.createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex");
-}
-
-export function verifySignature(body: string, signature: string | null): boolean {
-  if (!signature) return false;
-  const expected = Buffer.from(sign(body));
-  const got = Buffer.from(signature);
-  return expected.length === got.length && crypto.timingSafeEqual(expected, got);
-}
-
-export interface MockWebhookPayload {
+export interface ChargeWebhookPayload {
   id: string; // event id
   key: "charge.complete";
   created_at: string;
   data: {
     object: "charge";
     id: string;
-    amount: number; // สตางค์ (แบบ Omise)
+    amount: number; // สตางค์
     currency: "thb";
     status: "successful" | "failed";
+    failure_code?: string;
     failure_message?: string;
-    metadata: { order_id: string };
+    metadata: { payment_id: string };
   };
 }
 
-export function buildChargeEvent(
-  order: CheckoutOrder,
-  chargeId: string,
-  outcome: "success" | "fail"
-): MockWebhookPayload {
-  return {
-    id: newId("evnt"),
-    key: "charge.complete",
-    created_at: new Date().toISOString(),
-    data: {
-      object: "charge",
-      id: chargeId,
-      amount: order.amount * 100,
-      currency: "thb",
-      status: outcome === "success" ? "successful" : "failed",
-      failure_message: outcome === "fail" ? "บัตรถูกปฏิเสธโดยธนาคารผู้ออกบัตร (จำลอง)" : undefined,
-      metadata: { order_id: order.id },
-    },
-  };
+function isUniqueViolation(e: unknown) {
+  return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 }
 
-/** ประมวลผล webhook — idempotent (event ซ้ำจะไม่สร้างร้านซ้ำ) */
-export function processChargeEvent(payload: MockWebhookPayload, signatureValid: boolean) {
-  return mutate((db) => {
-    const orderId = payload.data.metadata.order_id;
-    const log = (result: string) => {
-      db.webhookEvents.unshift({
-        id: payload.id,
-        type: payload.key,
-        chargeId: payload.data.id,
-        orderId,
-        status: payload.data.status,
-        signatureValid,
-        receivedAt: new Date().toISOString(),
-        result,
-      });
-      return result;
-    };
+// ---------- webhook event log ----------
 
-    if (!signatureValid) return log("rejected: invalid signature");
-    if (db.webhookEvents.some((e) => e.id === payload.id && e.result.startsWith("ok")))
-      return "duplicate";
+type Recorded = { id: string } | "duplicate";
 
-    const order = db.orders.find((o) => o.id === orderId);
-    if (!order) return log("ignored: order not found");
-    if (order.status === "completed") return log("ok: already provisioned");
-
-    const now = new Date();
-    order.updatedAt = now.toISOString();
-    order.chargeId = payload.data.id;
-
-    if (payload.data.status !== "successful") {
-      order.status = "failed";
-      order.failureMessage = payload.data.failure_message || "การชำระเงินไม่สำเร็จ";
-      return log("ok: marked failed");
-    }
-
-    order.status = "paid";
-
-    if (db.tenants.some((t) => t.slug === order.slug)) {
-      order.status = "failed";
-      order.failureMessage = "ชื่อร้าน (slug) นี้ถูกใช้ไปแล้ว — ระบบจะคืนเงินอัตโนมัติ (จำลอง)";
-      return log("ok: slug conflict, refund");
-    }
-
-    // สร้าง tenant + owner
-    const tenantId = newId("ten");
-    const userId = newId("usr");
-    const periodEnd = new Date(now);
-    if (order.billingCycle === "yearly") periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-    else periodEnd.setMonth(periodEnd.getMonth() + 1);
-    periodEnd.setDate(periodEnd.getDate() + TRIAL_DAYS);
-
-    db.tenants.push({
-      id: tenantId,
-      slug: order.slug,
-      name: order.shopName,
-      plan: order.plan,
-      billingCycle: order.billingCycle,
-      status: "active",
-      ownerUserId: userId,
-      phone: order.phone,
-      createdAt: now.toISOString(),
-      currentPeriodEnd: periodEnd.toISOString(),
+/** บันทึก event ก่อนทำงาน: ชน unique (provider, eventId) = เคยรับแล้ว ยกเว้นรอบก่อนพัง (status failed) */
+async function recordEvent(provider: Provider, eventId: string, type: string, payload: unknown): Promise<Recorded> {
+  try {
+    const ev = await prisma.webhookEvent.create({
+      data: { provider, providerEventId: eventId, type, payload: payload as Prisma.InputJsonValue },
     });
-    db.users.push({
-      id: userId,
-      tenantId,
-      name: order.ownerName,
-      email: order.email,
-      phone: order.phone,
-      passwordHash: order.passwordHash,
-      role: "owner",
-      createdAt: now.toISOString(),
+    return { id: ev.id };
+  } catch (e) {
+    if (!isUniqueViolation(e)) throw e;
+    const prev = await prisma.webhookEvent.findUnique({
+      where: { provider_providerEventId: { provider, providerEventId: eventId } },
     });
+    if (!prev || prev.status !== "failed") return "duplicate";
+    return { id: prev.id };
+  }
+}
 
-    order.status = "completed";
-    order.tenantId = tenantId;
-    order.loginToken = newId("lt");
-    return log("ok: tenant provisioned");
+async function finishEvent(id: string, status: string, error?: string) {
+  await prisma.webhookEvent.update({
+    where: { id },
+    data: { status, error: error ?? null, processedAt: new Date(), attempts: { increment: 1 } },
   });
+}
+
+/** เก็บ event ลายเซ็นผิดไว้ดู แต่ไม่ใช้ id จริง (กันคนปลอม event มาจอง id ล่วงหน้า) */
+async function recordInvalid(provider: Provider, payload: unknown, error: string) {
+  const p = payload as { id?: unknown; key?: unknown } | null;
+  await prisma.webhookEvent.create({
+    data: {
+      provider,
+      providerEventId: `invalid:${String(p?.id).slice(0, 60)}:${crypto.randomUUID()}`,
+      type: String(p?.key ?? "unknown").slice(0, 60),
+      payload: (payload ?? {}) as Prisma.InputJsonValue,
+      status: "failed",
+      error,
+    },
+  });
+}
+
+// ---------- settle ----------
+
+export type SettleResult = { status: "processed" | "ignored" | "failed"; result: string; error?: string };
+
+/**
+ * ยืนยันผล charge กับ Payment ของเรา (เรียกซ้ำได้)
+ * source = ผู้ให้บริการที่ข้อมูล charge นี้มาจาก: ต้องตรงกับ provider ของ payment
+ * (กัน event ของ mock ที่ปลอมลายเซ็นด้วย secret ค่าเริ่มต้น มายืนยัน payment ของ Omise)
+ */
+export async function settlePayment(charge: NormalizedCharge, source: Provider): Promise<SettleResult> {
+  const payment = await prisma.payment.findUnique({
+    where: { providerChargeId: charge.id },
+    include: { subscription: { include: { tenant: { include: { owner: true } } } } },
+  });
+  if (!payment) return { status: "ignored", result: "ignored: payment not found" };
+  if (payment.provider !== source) return { status: "ignored", result: `ignored: provider mismatch (${source} event for ${payment.provider} payment)` };
+  if (charge.paymentId && charge.paymentId !== payment.id) return { status: "ignored", result: "ignored: charge mismatch" };
+  if (payment.amount !== charge.amount || (charge.currency || "thb").toLowerCase() !== "thb")
+    return { status: "failed", result: "error: amount mismatch", error: "amount mismatch" };
+
+  if (charge.status === "pending") return { status: "processed", result: "ok: still pending" };
+
+  if (charge.status === "failed" || charge.status === "expired") {
+    const r = await prisma.payment.updateMany({
+      where: { id: payment.id, status: "PENDING" },
+      data: {
+        status: charge.status === "expired" ? "EXPIRED" : "FAILED",
+        failureCode: charge.failureCode ?? charge.status,
+        failureMessage: charge.failureMessage ?? "การชำระเงินไม่สำเร็จ",
+      },
+    });
+    // ตัดบัตรต่ออายุอัตโนมัติไม่ผ่าน: นับครั้ง + ค้างชำระ (cron จะลองใหม่ตามรอบ)
+    if (r.count && payment.kind === "renewal_auto") await onAutoRenewalFailed(payment.id, charge.failureMessage ?? null);
+    return { status: "processed", result: r.count ? `ok: marked ${charge.status}` : "ok: already final" };
+  }
+
+  // successful
+  const sub = payment.subscription;
+  const kind = payment.kind || "initial";
+  let mail: { subject: string; body: string } | null = null;
+  const result = await withRetry(() =>
+    prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const tenant = sub.tenant;
+      const planCode = payment.planCode ?? sub.planCode;
+      const cycle = payment.billingCycle ?? sub.billingCycle;
+      const dbPlan = await tx.plan.findUnique({ where: { code: planCode } });
+      const planName = dbPlan?.name ?? getPlan(planCode)?.name ?? planCode;
+      const cycleTh = cycle === "YEARLY" ? "รายปี" : "รายเดือน";
+
+      // ช่วงเวลาที่จ่ายรอบนี้
+      let periodStart = now;
+      let periodEnd = addPeriod(now, cycle);
+      const billingSuspended = tenant.status === "SUSPENDED" && tenant.suspendReason === "billing";
+      if ((kind === "renewal" || kind === "renewal_auto") && sub.currentPeriodEnd && !billingSuspended) {
+        // จ่ายต่ออายุทัน (รวมช่วงผ่อนผัน): ต่อจากวันหมดเดิม ไม่มีช่วงว่าง
+        periodStart = sub.currentPeriodEnd;
+        periodEnd = addPeriod(periodStart, cycle);
+      } else if (kind === "upgrade") {
+        periodStart = now;
+        periodEnd = sub.currentPeriodEnd ?? addPeriod(now, cycle);
+      }
+
+      const r = await tx.payment.updateMany({
+        where: { id: payment.id, status: { in: ["PENDING", "EXPIRED", "FAILED"] } },
+        data: { status: "SUCCESSFUL", paidAt: now, periodStart, periodEnd, failureCode: null, failureMessage: null },
+      });
+      if (r.count === 0) return "ok: already final";
+
+      let outcome = "ok: paid";
+      const planChanged = planCode !== sub.planCode || cycle !== sub.billingCycle;
+      if (kind === "upgrade") {
+        // อัปเกรดกลางรอบ: เปลี่ยนแพลนทันที วันหมดเท่าเดิม ราคารอบถัดไป = ราคาเต็มของแพลนใหม่
+        const full = dbPlan ? (cycle === "YEARLY" ? dbPlan.yearlyPrice : dbPlan.monthlyPrice) : sub.price;
+        await tx.subscription.update({
+          where: { id: sub.id },
+          data: { planCode, billingCycle: cycle, price: full ?? null, nextPlanCode: null, nextBillingCycle: null },
+        });
+        await enqueueJob(tx, tenant.id, "update_plan");
+        outcome = "ok: upgraded";
+      } else {
+        await tx.subscription.update({
+          where: { id: sub.id },
+          data: {
+            status: "ACTIVE",
+            planCode,
+            billingCycle: cycle,
+            price: payment.amount,
+            nextPlanCode: null,
+            nextBillingCycle: null,
+            currentPeriodStart: periodStart,
+            currentPeriodEnd: periodEnd,
+            failedAttempts: 0,
+            noticeForPeriodEnd: null,
+            lastNoticeAt: null,
+          },
+        });
+        if (tenant.status === "PENDING_PAYMENT") {
+          // ร้านใหม่: ให้ POS สร้างร้าน (ตัวส่งงานจะเปลี่ยนเป็น ACTIVE เมื่อ POS ตอบสำเร็จ)
+          await tx.tenant.update({ where: { id: tenant.id }, data: { status: "PROVISIONING" } });
+          await enqueueJob(tx, tenant.id, "create");
+          outcome = "ok: provisioning";
+        } else if (tenant.status === "PAST_DUE") {
+          await tx.tenant.update({ where: { id: tenant.id }, data: { status: "ACTIVE" } });
+          await enqueueJob(tx, tenant.id, "resume");
+          outcome = "ok: tenant resumed";
+        } else if (billingSuspended) {
+          // ถูกระงับเพราะค้างชำระ: จ่ายแล้วเปิดเอง (ร้านที่ทีมงานระงับ ยังระงับอยู่)
+          await tx.tenant.update({ where: { id: tenant.id }, data: { status: "ACTIVE", suspendReason: null } });
+          await enqueueJob(tx, tenant.id, "resume");
+          outcome = "ok: tenant resumed";
+        }
+        if (planChanged && tenant.status !== "PENDING_PAYMENT") await enqueueJob(tx, tenant.id, "update_plan");
+      }
+
+      const paid = await tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      const desc =
+        kind === "upgrade"
+          ? `ค่าส่วนต่างอัปเกรดเป็นแพ็กเกจ ${planName} (${cycleTh}) ตามวันที่เหลือของรอบ ร้าน ${tenant.name}`
+          : `ค่าบริการระบบ SabaiPOS แพ็กเกจ ${planName} (${cycleTh}) ร้าน ${tenant.name}`;
+      const inv = await issueInvoice(tx, paid, tenant, desc, now);
+      if (kind !== "initial")
+        mail = {
+          subject: `ชำระเงินสำเร็จ ร้าน ${tenant.name} (${inv.number})`,
+          body: `ได้รับชำระ ${mailFmt.baht(paid.amount)} แล้ว\n${desc}\nใช้งานได้ถึง ${mailFmt.date(kind === "upgrade" ? periodEnd : periodEnd)}\nดูใบเสร็จ: ${appUrl(`/account/invoices/${inv.id}`)}`,
+        };
+      return outcome;
+    })
+  );
+  if (result !== "ok: already final") kickProvisioning();
+  const m = mail as { subject: string; body: string } | null;
+  if (m) await sendMail({ to: sub.tenant.owner.email, kind: "payment_succeeded", tenantId: sub.tenant.id, ...m });
+  return { status: "processed", result };
+}
+
+/** cron ตัดบัตรไม่ผ่าน: ค้างชำระ + แจ้งเจ้าของ */
+async function onAutoRenewalFailed(paymentId: string, reason: string | null) {
+  const p = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    include: { subscription: { include: { tenant: { include: { owner: true } } } } },
+  });
+  if (!p) return;
+  const sub = p.subscription;
+  const t = sub.tenant;
+  await prisma.$transaction(async (tx) => {
+    await tx.subscription.update({
+      where: { id: sub.id },
+      data: { status: "PAST_DUE", failedAttempts: { increment: 1 }, lastNoticeAt: new Date() },
+    });
+    if (t.status === "ACTIVE") await tx.tenant.update({ where: { id: t.id }, data: { status: "PAST_DUE" } });
+  });
+  const graceEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd.getTime() + graceDays() * DAY) : null;
+  await sendMail({
+    to: t.owner.email,
+    kind: "payment_failed",
+    tenantId: t.id,
+    subject: `ตัดบัตรค่าบริการร้าน ${t.name} ไม่สำเร็จ`,
+    body: `ระบบตัดบัตรค่าบริการ ${mailFmt.baht(p.amount)} ไม่สำเร็จ${reason ? ` (${reason})` : ""}\nระบบจะลองตัดใหม่อัตโนมัติ หรือจ่ายเองได้ที่ ${appUrl(`/account/pay/${t.id}`)}${graceEnd ? `\nถ้ายังไม่ชำระภายใน ${mailFmt.date(graceEnd)} ร้านจะถูกระงับชั่วคราว` : ""}`,
+  });
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+export const graceDays = () => {
+  const n = Number(process.env.BILLING_GRACE_DAYS);
+  return Number.isFinite(n) && n >= 0 ? n : 7;
+};
+
+// ---------- webhook handlers ----------
+
+/** webhook ของ mock gateway (ลายเซ็น HMAC, เชื่อเนื้อหา event ได้) */
+export async function processMockEvent(payload: ChargeWebhookPayload, signatureValid: boolean): Promise<string> {
+  if (!signatureValid) {
+    await recordInvalid("MOCK", payload, "invalid signature");
+    return "rejected: invalid signature";
+  }
+  const rec = await recordEvent("MOCK", payload.id, payload.key, payload);
+  if (rec === "duplicate") return "duplicate";
+  try {
+    const d = payload.data;
+    const r = await settlePayment(
+      {
+        id: d.id,
+        amount: d.amount,
+        currency: d.currency,
+        status: d.status,
+        failureCode: d.failure_code ?? (d.status === "failed" ? "failed" : null),
+        failureMessage: d.failure_message ?? null,
+        paymentId: d.metadata?.payment_id ?? null,
+      },
+      "MOCK"
+    );
+    await finishEvent(rec.id, r.status, r.error);
+    return r.result;
+  } catch (e) {
+    await finishEvent(rec.id, "failed", (e instanceof Error ? e.message : String(e)).slice(0, 500));
+    throw e;
+  }
+}
+/** ชื่อเดิม */
+export const processChargeEvent = processMockEvent;
+
+export interface OmiseEventPayload {
+  object: "event";
+  id: string; // evnt_...
+  key: string; // charge.create | charge.complete | charge.expire ...
+  data?: { object?: string; id?: string };
+}
+
+/**
+ * webhook ของ Omise: Omise ไม่เซ็น event แบบที่เราเชื่อได้ทั้งหมด จึงใช้ event เป็นแค่ "สัญญาณ"
+ * แล้วดึง charge ตัวจริงจาก Omise API ด้วย secret key ของเรา (ปลอม event มาก็ไม่มีผล)
+ */
+export async function processOmiseEvent(payload: OmiseEventPayload): Promise<string> {
+  if (!payload || payload.object !== "event" || !/^evnt_[A-Za-z0-9_]+$/.test(String(payload.id))) {
+    await recordInvalid("OMISE", payload, "malformed event");
+    return "rejected: malformed";
+  }
+  const rec = await recordEvent("OMISE", payload.id, String(payload.key).slice(0, 60), payload);
+  if (rec === "duplicate") return "duplicate";
+  try {
+    if (payload.data?.object !== "charge" || !payload.data.id) {
+      await finishEvent(rec.id, "ignored");
+      return "ignored: not a charge event";
+    }
+    const charge = await providerFor("OMISE").retrieveCharge(payload.data.id);
+    const r = await settlePayment(charge, "OMISE");
+    await finishEvent(rec.id, r.status, r.error);
+    return r.result;
+  } catch (e) {
+    await finishEvent(rec.id, "failed", (e instanceof Error ? e.message : String(e)).slice(0, 500));
+    throw e;
+  }
+}
+
+// ---------- replay (หลังบ้าน) ----------
+
+/**
+ * ประมวลผล event ที่บันทึกไว้ซ้ำ (เช่น ตอนรับครั้งแรกระบบล่ม/ฐานข้อมูลพัง)
+ * - Omise: ดึง charge ตัวจริงจาก API ใหม่ แล้ว settle (ปลอดภัยเสมอ settle เรียกซ้ำได้)
+ * - Mock: ใช้ได้เฉพาะ event ที่ลายเซ็นถูกตอนรับ (event ลายเซ็นผิดเล่นซ้ำไม่ได้)
+ */
+export async function replayWebhookEvent(eventId: string): Promise<{ status: string; result: string }> {
+  const ev = await prisma.webhookEvent.findUnique({ where: { id: eventId } });
+  if (!ev) throw new Error("not_found");
+  if (ev.providerEventId.startsWith("invalid:")) {
+    return { status: ev.status, result: "rejected: event นี้ลายเซ็นผิด/รูปแบบผิดตอนรับ เล่นซ้ำไม่ได้" };
+  }
+  try {
+    let r: SettleResult;
+    if (ev.provider === "OMISE") {
+      const data = (ev.payload as unknown as OmiseEventPayload | null)?.data;
+      if (data?.object !== "charge" || !data.id) r = { status: "ignored", result: "ignored: not a charge event" };
+      else r = await settlePayment(await providerFor("OMISE").retrieveCharge(data.id), "OMISE");
+    } else if (ev.provider === "MOCK") {
+      const d = (ev.payload as unknown as ChargeWebhookPayload | null)?.data;
+      if (!d?.id) r = { status: "ignored", result: "ignored: no charge" };
+      else
+        r = await settlePayment(
+          {
+            id: d.id,
+            amount: d.amount,
+            currency: d.currency,
+            status: d.status,
+            failureCode: d.failure_code ?? (d.status === "failed" ? "failed" : null),
+            failureMessage: d.failure_message ?? null,
+            paymentId: d.metadata?.payment_id ?? null,
+          },
+          "MOCK"
+        );
+    } else {
+      r = { status: "ignored", result: `ignored: provider ${ev.provider} ยังไม่รองรับ` };
+    }
+    await finishEvent(ev.id, r.status, r.error);
+    return { status: r.status, result: r.result };
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+    await finishEvent(ev.id, "failed", msg);
+    return { status: "failed", result: `error: ${msg}` };
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   Store,
 } from "lucide-react";
 import { formatBaht } from "@/lib/saas/plans";
+import { FakeQR, loadOmise, MOCK_FAIL_CARD, TEST_OK_CARD, tokenize } from "./payment-ui";
 
 interface OrderView {
   id: string;
@@ -24,101 +25,77 @@ interface OrderView {
   status: string;
 }
 
-type Phase = "form" | "processing" | "done" | "failed";
+export interface PaymentConfig {
+  provider: "mock" | "omise";
+  publicKey: string | null; // pkey_... สำหรับ Omise.js
+  testMode: boolean;
+  pending: { method: "card" | "promptpay"; qrImageUrl: string | null; expiresAt: string | null } | null;
+  returned: boolean; // กลับมาจากหน้า 3-D Secure
+}
+
+type Phase = "form" | "processing" | "qr" | "done" | "failed";
 
 const STEPS = [
-  "ส่งคำสั่งชำระเงินไปยัง Payment Gateway",
-  "รอยืนยันผลจากธนาคาร (webhook)",
+  "ส่งคำสั่งชำระเงินไปยังผู้ให้บริการ",
+  "รอยืนยันผลจากธนาคาร",
   "สร้างร้านและพื้นที่ข้อมูลแยกของร้าน",
-  "สร้างบัญชีเจ้าของร้าน",
+  "ออกใบเสร็จ / ใบกำกับภาษี",
   "พร้อมใช้งาน",
 ];
 
-const FAIL_CARD = "4000 0000 0000 0002";
-const OK_CARD = "4242 4242 4242 4242";
 
-function FakeQR({ seed }: { seed: string }) {
-  const cells = useMemo(() => {
-    let h = 0;
-    for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    const n = 25;
-    const out: boolean[] = [];
-    for (let i = 0; i < n * n; i++) {
-      h = (h * 1103515245 + 12345) >>> 0;
-      out.push((h >> 16) % 2 === 0);
-    }
-    return { n, out };
-  }, [seed]);
-  const finder = (x: number, y: number) => (
-    <g key={`${x}-${y}`}>
-      <rect x={x} y={y} width={7} height={7} fill="#0f172a" />
-      <rect x={x + 1} y={y + 1} width={5} height={5} fill="#fff" />
-      <rect x={x + 2} y={y + 2} width={3} height={3} fill="#0f172a" />
-    </g>
-  );
-  const inFinder = (x: number, y: number) =>
-    (x < 8 && y < 8) || (x > 16 && y < 8) || (x < 8 && y > 16);
-  return (
-    <svg viewBox="0 0 25 25" className="h-48 w-48" shapeRendering="crispEdges">
-      <rect width={25} height={25} fill="#fff" />
-      {cells.out.map((on, i) => {
-        const x = i % cells.n;
-        const y = Math.floor(i / cells.n);
-        return on && !inFinder(x, y) ? <rect key={i} x={x} y={y} width={1} height={1} fill="#0f172a" /> : null;
-      })}
-      {finder(0, 0)}
-      {finder(18, 0)}
-      {finder(0, 18)}
-    </svg>
-  );
-}
-
-export default function CheckoutClient({ order }: { order: OrderView }) {
-  const [method, setMethod] = useState<"card" | "promptpay">("card");
-  const [card, setCard] = useState(OK_CARD);
-  const [name, setName] = useState("SOMCHAI JAIDEE");
-  const [exp, setExp] = useState("12/29");
-  const [cvc, setCvc] = useState("123");
-  const [phase, setPhase] = useState<Phase>(order.status === "completed" ? "done" : "form");
-  const [step, setStep] = useState(0);
+export default function CheckoutClient({ order, config }: { order: OrderView; config: PaymentConfig }) {
+  const isMock = config.provider === "mock";
+  const [method, setMethod] = useState<"card" | "promptpay">(config.pending?.method ?? "card");
+  const [card, setCard] = useState(config.testMode ? TEST_OK_CARD : "");
+  const [name, setName] = useState(config.testMode ? "SOMCHAI JAIDEE" : "");
+  const [exp, setExp] = useState(config.testMode ? "12/29" : "");
+  const [cvc, setCvc] = useState(config.testMode ? "123" : "");
+  const initialPhase: Phase =
+    order.status === "completed" || order.status === "provisioning"
+      ? "processing"
+      : order.status === "processing"
+      ? config.pending?.method === "promptpay" && config.pending.qrImageUrl
+        ? "qr"
+        : "processing"
+      : order.status === "failed" && config.returned
+      ? "failed"
+      : "form";
+  const [phase, setPhase] = useState<Phase>(initialPhase);
+  const [step, setStep] = useState(order.status === "provisioning" ? 2 : order.status === "processing" ? 1 : 0);
+  const [busy, setBusy] = useState(false);
   const [chargeId, setChargeId] = useState<string | null>(null);
+  const [qr, setQr] = useState<{ url: string; expiresAt: string | null } | null>(
+    config.pending?.qrImageUrl ? { url: config.pending.qrImageUrl, expiresAt: config.pending.expiresAt } : null
+  );
   const [failure, setFailure] = useState<string | null>(null);
   const [redirectUrl, setRedirectUrl] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(4);
+  const [now, setNow] = useState(Date.now());
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const pay = async (outcome: "success" | "fail") => {
-    setPhase("processing");
-    setStep(0);
-    setFailure(null);
-    const res = await fetch("/api/mock-payment/charge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ orderId: order.id, method, outcome }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setPhase("failed");
-      setFailure(data.error || "ไม่สามารถชำระเงินได้");
-      return;
-    }
-    setChargeId(data.chargeId);
-    setStep(1);
-    startPolling();
+  const stopPolling = () => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
   };
 
-  const startPolling = () => {
-    if (pollRef.current) clearInterval(pollRef.current);
+  const startPolling = useCallback(() => {
+    stopPolling();
     pollRef.current = setInterval(async () => {
-      const r = await fetch(`/api/checkout/${order.id}`, { cache: "no-store" });
+      const r = await fetch(`/api/checkout/${order.id}`, { cache: "no-store" }).catch(() => null);
+      if (!r?.ok) return;
       const s = await r.json();
       if (s.status === "failed") {
-        clearInterval(pollRef.current!);
+        stopPolling();
         setPhase("failed");
         setFailure(s.failureMessage);
+      } else if (s.status === "provisioning") {
+        // จ่ายแล้ว ระบบ POS กำลังสร้างร้าน: แสดงขั้นที่ 3 แล้ว poll ต่อ
+        setPhase("processing");
+        setStep(2);
       } else if (s.status === "completed") {
-        clearInterval(pollRef.current!);
-        // แสดงขั้นตอนให้เห็นทีละขั้น
+        stopPolling();
+        setPhase("processing");
         setStep(2);
         setTimeout(() => setStep(3), 600);
         setTimeout(() => setStep(4), 1200);
@@ -127,16 +104,22 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
           setPhase("done");
         }, 1700);
       }
-    }, 600);
-  };
+    }, 1500);
+  }, [order.id]);
 
-  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
+  useEffect(() => () => stopPolling(), []);
 
-  // ถ้าเปิดหน้านี้ซ้ำหลังจ่ายแล้ว
+  // เปิดหน้านี้ซ้ำ / กลับมาจาก 3-D Secure
   useEffect(() => {
-    if (order.status === "completed" || order.status === "processing") startPolling();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (order.status === "completed" || order.status === "processing" || order.status === "provisioning") startPolling();
+  }, [order.status, startPolling]);
+
+  // นับถอยหลัง QR
+  useEffect(() => {
+    if (phase !== "qr") return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [phase]);
 
   useEffect(() => {
     if (phase !== "done" || !redirectUrl) return;
@@ -148,8 +131,76 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
     return () => clearTimeout(t);
   }, [phase, redirectUrl, countdown]);
 
-  const cardDigits = card.replace(/\D/g, "");
-  const willFail = cardDigits === FAIL_CARD.replace(/\s/g, "");
+  const fail = (msg: string) => {
+    setPhase("failed");
+    setFailure(msg);
+    setBusy(false);
+  };
+
+  const charge = async (payload: Record<string, unknown>) => {
+    const res = await fetch(`/api/checkout/${order.id}/charge`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (!res?.ok) return fail(data.error || "ไม่สามารถชำระเงินได้");
+    setChargeId(data.chargeId);
+    setBusy(false);
+    if (data.authorizeUri) {
+      // บัตรที่ต้องยืนยันตัวตน (3-D Secure) ไปหน้าธนาคารแล้วกลับมาที่หน้านี้
+      window.location.href = data.authorizeUri;
+      return;
+    }
+    if (data.status === "failed" || data.status === "expired") return fail(data.failureMessage || "การชำระเงินไม่สำเร็จ");
+    if (data.method === "promptpay" && data.status === "pending" && data.qrImageUrl) {
+      setQr({ url: data.qrImageUrl, expiresAt: data.expiresAt });
+      setPhase("qr");
+    } else {
+      setPhase("processing");
+      setStep(1);
+    }
+    startPolling();
+  };
+
+  const payCard = async () => {
+    setBusy(true);
+    setFailure(null);
+    if (isMock) {
+      const willFail = card.replace(/\D/g, "") === MOCK_FAIL_CARD.replace(/\s/g, "");
+      return charge({ method: "card", outcome: willFail ? "fail" : "success" });
+    }
+    if (!config.publicKey) return fail("ยังไม่ได้ตั้งค่า OMISE_PUBLIC_KEY");
+    try {
+      const omise = await loadOmise(config.publicKey);
+      const token = await tokenize(omise, { number: card, name, exp, cvc });
+      await charge({ method: "card", token });
+    } catch (e) {
+      fail(e instanceof Error ? e.message : "ข้อมูลบัตรไม่ถูกต้อง");
+    }
+  };
+
+  const payPromptPay = async () => {
+    setBusy(true);
+    setFailure(null);
+    await charge({ method: "promptpay" });
+  };
+
+  const simulate = async (outcome: "success" | "fail") => {
+    setBusy(true);
+    const res = await fetch(`/api/checkout/${order.id}/simulate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ outcome }),
+    }).catch(() => null);
+    setBusy(false);
+    if (!res?.ok) {
+      const d = res ? await res.json().catch(() => ({})) : {};
+      setFailure(d.error || "จำลองไม่สำเร็จ");
+    }
+  };
+
+  const qrLeft = qr?.expiresAt ? Math.max(0, Math.floor((new Date(qr.expiresAt).getTime() - now) / 1000)) : null;
 
   const input =
     "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-mono outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20";
@@ -157,7 +208,7 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
   return (
     <div className="mx-auto grid max-w-5xl gap-6 px-4 lg:grid-cols-[1fr_340px]">
       <div>
-        <p className="text-sm font-bold text-emerald-600">ขั้นตอนที่ 2 จาก 2</p>
+        <p className="text-sm font-bold text-emerald-600">ขั้นตอนสุดท้าย</p>
         <h1 className="text-3xl font-extrabold tracking-tight">ชำระเงิน</h1>
 
         <div className="mt-6 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
@@ -175,54 +226,98 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
               {method === "card" ? (
                 <div className="mt-6">
                   <label className="block text-xs font-bold text-slate-600">หมายเลขบัตร</label>
-                  <input className={input} value={card} onChange={(e) => setCard(e.target.value)} />
-                  <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
-                    <button type="button" onClick={() => setCard(OK_CARD)} className="rounded-lg bg-emerald-50 px-2 py-1 font-bold text-emerald-700">
-                      บัตรทดสอบ: ผ่าน
-                    </button>
-                    <button type="button" onClick={() => setCard(FAIL_CARD)} className="rounded-lg bg-rose-50 px-2 py-1 font-bold text-rose-700">
-                      บัตรทดสอบ: ถูกปฏิเสธ
-                    </button>
-                  </div>
+                  <input className={input} inputMode="numeric" autoComplete="cc-number" value={card} onChange={(e) => setCard(e.target.value)} />
+                  {config.testMode && (
+                    <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
+                      <button type="button" onClick={() => setCard(TEST_OK_CARD)} className="rounded-lg bg-emerald-50 px-2 py-1 font-bold text-emerald-700">
+                        บัตรทดสอบ: ผ่าน
+                      </button>
+                      {isMock ? (
+                        <button type="button" onClick={() => setCard(MOCK_FAIL_CARD)} className="rounded-lg bg-rose-50 px-2 py-1 font-bold text-rose-700">
+                          บัตรทดสอบ: ถูกปฏิเสธ
+                        </button>
+                      ) : (
+                        <a href="https://docs.opn.ooo/api-testing" target="_blank" rel="noreferrer" className="rounded-lg bg-slate-100 px-2 py-1 font-bold text-slate-600">
+                          บัตรทดสอบแบบอื่น (Omise docs)
+                        </a>
+                      )}
+                    </div>
+                  )}
                   <label className="mt-4 block text-xs font-bold text-slate-600">ชื่อบนบัตร</label>
-                  <input className={input} value={name} onChange={(e) => setName(e.target.value)} />
+                  <input className={input} autoComplete="cc-name" value={name} onChange={(e) => setName(e.target.value)} />
                   <div className="mt-4 grid grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-bold text-slate-600">วันหมดอายุ</label>
-                      <input className={input} value={exp} onChange={(e) => setExp(e.target.value)} />
+                      <label className="block text-xs font-bold text-slate-600">วันหมดอายุ (ดด/ปป)</label>
+                      <input className={input} autoComplete="cc-exp" placeholder="12/29" value={exp} onChange={(e) => setExp(e.target.value)} />
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600">CVC</label>
-                      <input className={input} value={cvc} onChange={(e) => setCvc(e.target.value)} />
+                      <input className={input} inputMode="numeric" autoComplete="cc-csc" value={cvc} onChange={(e) => setCvc(e.target.value)} />
                     </div>
                   </div>
                   <button
-                    onClick={() => pay(willFail ? "fail" : "success")}
-                    className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 font-bold text-white shadow-lg shadow-emerald-600/25 hover:bg-emerald-700"
+                    disabled={busy}
+                    onClick={payCard}
+                    className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 font-bold text-white shadow-lg shadow-emerald-600/25 hover:bg-emerald-700 disabled:opacity-60"
                   >
-                    <Lock className="h-4 w-4" /> ชำระเงิน {formatBaht(order.amount)}
+                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />} ชำระเงิน {formatBaht(order.amount)}
                   </button>
                 </div>
               ) : (
                 <div className="mt-6 flex flex-col items-center text-center">
-                  <div className="rounded-2xl border-2 border-sky-900 p-3">
-                    <p className="mb-2 rounded bg-sky-900 py-1 text-xs font-extrabold tracking-widest text-white">PromptPay</p>
-                    <FakeQR seed={order.id} />
-                  </div>
-                  <p className="mt-3 text-2xl font-extrabold">{formatBaht(order.amount)}</p>
-                  <p className="text-sm text-slate-500">สแกนด้วยแอปธนาคารใดก็ได้ · QR หมดอายุใน 15 นาที</p>
+                  <QrCode className="h-12 w-12 text-sky-800" />
+                  <p className="mt-3 text-sm text-slate-600">ระบบจะสร้าง QR พร้อมเพย์ ยอด {formatBaht(order.amount)} ให้สแกนจ่ายด้วยแอปธนาคารใดก็ได้</p>
                   <button
-                    onClick={() => pay("success")}
-                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-sky-700 px-5 py-3 text-sm font-bold text-white hover:bg-sky-800"
+                    disabled={busy}
+                    onClick={payPromptPay}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-sky-700 px-5 py-3 text-sm font-bold text-white hover:bg-sky-800 disabled:opacity-60"
                   >
-                    <CheckCircle2 className="h-4 w-4" /> จำลอง: ลูกค้าสแกนจ่ายแล้ว
+                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />} สร้าง QR พร้อมเพย์
                   </button>
                 </div>
               )}
               <p className="mt-6 flex items-center justify-center gap-1.5 text-xs text-slate-400">
-                <Lock className="h-3.5 w-3.5" /> Mock Gateway · ไม่มีการตัดเงินจริง (ภายหลังเปลี่ยนเป็น Omise/Stripe)
+                <Lock className="h-3.5 w-3.5" />
+                {isMock
+                  ? "Mock Gateway · ไม่มีการตัดเงินจริง"
+                  : config.testMode
+                  ? "Omise test mode · ไม่มีการตัดเงินจริง"
+                  : "ชำระเงินอย่างปลอดภัยผ่าน Omise · ข้อมูลบัตรไม่ถูกเก็บในระบบเรา"}
               </p>
             </>
+          )}
+
+          {phase === "qr" && qr && (
+            <div className="flex flex-col items-center py-2 text-center">
+              <div className="rounded-2xl border-2 border-sky-900 p-3">
+                <p className="mb-2 rounded bg-sky-900 py-1 text-xs font-extrabold tracking-widest text-white">PromptPay</p>
+                {qr.url.startsWith("mock-qr:") ? (
+                  <FakeQR seed={qr.url} />
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={qr.url} alt="QR พร้อมเพย์" className="h-56 w-56" />
+                )}
+              </div>
+              <p className="mt-3 text-2xl font-extrabold">{formatBaht(order.amount)}</p>
+              <p className="text-sm text-slate-500">
+                สแกนด้วยแอปธนาคารใดก็ได้
+                {qrLeft != null && <> · หมดอายุใน {Math.floor(qrLeft / 60)}:{String(qrLeft % 60).padStart(2, "0")} นาที</>}
+              </p>
+              <p className="mt-2 inline-flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> รอยืนยันการชำระเงิน...
+              </p>
+              {config.testMode && (
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  <button disabled={busy} onClick={() => simulate("success")} className="inline-flex items-center gap-2 rounded-xl bg-sky-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-800 disabled:opacity-60">
+                    <CheckCircle2 className="h-4 w-4" /> ทดสอบ: ลูกค้าสแกนจ่ายแล้ว
+                  </button>
+                  <button disabled={busy} onClick={() => simulate("fail")} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60">
+                    ทดสอบ: จ่ายไม่สำเร็จ
+                  </button>
+                </div>
+              )}
+              {failure && <p className="mt-3 text-sm font-semibold text-rose-600">{failure}</p>}
+            </div>
           )}
 
           {phase === "processing" && (
@@ -243,6 +338,12 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
                   </li>
                 ))}
               </ol>
+              {step === 2 && (
+                <p className="mt-5 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-800">
+                  ชำระเงินเรียบร้อยแล้ว ระบบกำลังเตรียมร้านให้ ปกติใช้เวลาไม่กี่วินาที
+                  ถ้านานกว่านั้นปิดหน้านี้ได้เลย ร้านจะพร้อมให้เข้าที่หน้า “ร้านของฉัน”
+                </p>
+              )}
             </div>
           )}
 
@@ -252,7 +353,7 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
                 <CheckCircle2 className="h-9 w-9 text-emerald-600" />
               </div>
               <h2 className="mt-4 text-2xl font-extrabold">ชำระเงินสำเร็จ!</h2>
-              <p className="mt-1 text-slate-500">ร้าน “{order.shopName}” พร้อมใช้งานแล้ว</p>
+              <p className="mt-1 text-slate-500">ร้าน “{order.shopName}” พร้อมใช้งานแล้ว · ใบเสร็จดูได้ที่หน้า “ร้านของฉัน”</p>
               {redirectUrl ? (
                 <>
                   <a href={redirectUrl} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 font-bold text-white hover:bg-emerald-700">
@@ -276,7 +377,12 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
               <h2 className="mt-4 text-2xl font-extrabold">ชำระเงินไม่สำเร็จ</h2>
               <p className="mt-1 text-slate-500">{failure}</p>
               <button
-                onClick={() => { setPhase("form"); setCard(OK_CARD); }}
+                onClick={() => {
+                  setPhase("form");
+                  setBusy(false);
+                  setFailure(null);
+                  if (config.testMode) setCard(TEST_OK_CARD);
+                }}
                 className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-6 py-3 font-bold text-white hover:bg-slate-800"
               >
                 <RotateCcw className="h-4 w-4" /> ลองอีกครั้ง
@@ -298,7 +404,7 @@ export default function CheckoutClient({ order }: { order: OrderView }) {
             <div className="flex justify-between"><span className="text-slate-500">เลขที่คำสั่งซื้อ</span><span className="font-mono text-xs">{order.id}</span></div>
           </div>
           <div className="mt-4 flex items-end justify-between border-t border-slate-100 pt-4">
-            <span className="text-sm text-slate-500">ยอดชำระ</span>
+            <span className="text-sm text-slate-500">ยอดชำระ (รวม VAT)</span>
             <span className="text-2xl font-extrabold">{formatBaht(order.amount)}</span>
           </div>
         </div>

@@ -10,7 +10,9 @@ import {
   Users,
 } from "lucide-react";
 import PricingSection from "@/components/saas/PricingSection";
-import { TRIAL_DAYS } from "@/lib/saas/plans";
+import { publicPlans } from "@/lib/server/public-plans";
+
+export const dynamic = "force-dynamic";
 
 const FEATURES = [
   { icon: ScanBarcode, title: "ขายไว สแกนบาร์โค้ด", desc: "ยิงบาร์โค้ดหรือใช้กล้องมือถือ ตัดสต็อกอัตโนมัติทุกบิล" },
@@ -21,7 +23,8 @@ const FEATURES = [
   { icon: Globe2, title: "ที่อยู่ร้านของคุณเอง", desc: "ได้ลิงก์ร้านเฉพาะ เช่น yourshop.sabaipos.com" },
 ];
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  const plans = await publicPlans();
   return (
     <main>
       {/* Hero */}
@@ -30,7 +33,7 @@ export default function LandingPage() {
         <div className="relative mx-auto grid max-w-6xl items-center gap-12 px-4 py-20 lg:grid-cols-2 lg:py-28">
           <div>
             <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-emerald-300">
-              <ShieldCheck className="h-4 w-4" /> ทดลองใช้ฟรี {TRIAL_DAYS} วัน · ยกเลิกได้ทุกเมื่อ
+              <ShieldCheck className="h-4 w-4" /> จ่ายรายเดือนหรือรายปี · ยกเลิกได้ทุกเมื่อ
             </span>
             <h1 className="mt-5 text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl">
               เปิดร้านออนไลน์บนระบบ POS
@@ -93,7 +96,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <PricingSection />
+      <PricingSection plans={plans} />
 
       {/* FAQ */}
       <section className="mx-auto max-w-3xl px-4 py-20">

@@ -1,0 +1,377 @@
+// ฐานข้อมูลเว็บเช่าแพลน (MongoDB + Prisma)
+// โครงสร้างตามเอกสารแผน "แผน Backend + ระบบชำระเงิน"
+// - เงินทุกช่องเก็บเป็นสตางค์ (Int) เช่น 299 บาท = 29900
+// - MongoDB ต้องรันแบบ replica set เพื่อใช้ prisma.$transaction (ดู docker-compose.yml)
+// - ไม่มี prisma migrate สำหรับ Mongo: ใช้ `npm run db:setup` (db push + data migrations + seed)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+}
+
+enum TenantStatus {
+  PENDING_PAYMENT
+  PROVISIONING
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELED
+}
+
+enum SubStatus {
+  INCOMPLETE
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum PayStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+enum PayMethod {
+  CARD
+  PROMPTPAY
+}
+
+enum Provider {
+  MOCK
+  OMISE
+  STRIPE
+}
+
+enum AdminRole {
+  SUPER
+  SUPPORT
+  VIEWER
+}
+
+// ---------- composite types (ฝังใน document) ----------
+
+type PlanLimits {
+  branches  Int? // null = ไม่จำกัด
+  employees Int?
+  products  Int?
+}
+
+type Address {
+  line1       String
+  subdistrict String
+  district    String
+  province    String
+  postcode    String
+}
+
+// ข้อมูลร้านจากฟอร์มสมัคร ส่งต่อให้ POS ตอนสร้างร้าน
+type ShopProfile {
+  shopType        String // minimart | retail | cafe | other
+  phone           String
+  address         Address
+  firstBranchName String  @default("สาขาหลัก")
+  promptPayId     String?
+  vatRegistered   Boolean @default(false)
+  wantsTaxInvoice Boolean @default(false) // ต้องการใบกำกับภาษีเต็มรูปค่าเช่าแพลน
+  taxpayerType    String? // individual | company
+  taxpayerName    String?
+  taxId           String? // 13 หลัก
+  rdBranchCode    String? @default("00000") // เลขสาขาตามกรมสรรพากร
+  vatRate         Float   @default(7)
+  vatMode         String  @default("included") // included | excluded
+  receiptFooter   String?
+}
+
+// ---------- models ----------
+
+model Plan {
+  id           String     @id @default(auto()) @map("_id") @db.ObjectId
+  code         String     @unique // starter | pro | business
+  name         String
+  tagline      String
+  monthlyPrice Int // สตางค์ รวม VAT
+  yearlyPrice  Int
+  limits       PlanLimits
+  features     String[]
+  highlight    Boolean    @default(false)
+  isActive     Boolean    @default(true)
+  sortOrder    Int        @default(0)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+}
+
+// ร้าน (1 slug = 1 ร้าน, สาขาอยู่ฝั่ง POS)
+model Tenant {
+  id            String         @id @default(auto()) @map("_id") @db.ObjectId
+  slug          String         @unique // a-z0-9- ตัวเล็ก
+  name          String
+  status        TenantStatus   @default(PENDING_PAYMENT)
+  profile       ShopProfile
+  ownerId       String         @db.ObjectId
+  posTenantRef  String? // id ฝั่ง POS หลัง provision สำเร็จ
+  provisionedAt DateTime?
+  notes         String? // บันทึกภายในของ admin
+  suspendReason String? // billing = ค้างชำระเกินกำหนด (จ่ายแล้วเปิดเอง) | admin = ทีมงานระงับ
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  owner         Owner          @relation(fields: [ownerId], references: [id])
+  subscriptions Subscription[]
+  invoices      Invoice[]
+
+  @@index([status])
+}
+
+// เจ้าของร้าน (บัญชีบนเว็บเช่าแพลน)
+model Owner {
+  id                 String               @id @default(auto()) @map("_id") @db.ObjectId
+  email              String               @unique // lowercase
+  name               String
+  phone              String
+  passwordHash       String // scrypt "salt:hash"
+  emailVerifiedAt    DateTime?
+  providerCustomerId String? // cust_... ของ Omise ไว้ตัดบัตรรอบถัดไป
+  termsAcceptedAt    DateTime? // ติ๊กยอมรับเงื่อนไข/รับทราบนโยบายความเป็นส่วนตัวตอนสมัคร
+  termsVersion       String? // เวอร์ชันเงื่อนไขที่ยอมรับ (TERMS_VERSION)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  tenants            Tenant[]
+  sessions           Session[]
+  resetTokens        PasswordResetToken[]
+}
+
+// ลิงก์ตั้งรหัสผ่านใหม่ของเจ้าของร้าน (เก็บแค่ sha256 ใช้ได้ครั้งเดียว หมดอายุ 60 นาที)
+model PasswordResetToken {
+  id        String    @id @default(auto()) @map("_id") @db.ObjectId
+  tokenHash String    @unique
+  ownerId   String    @db.ObjectId
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  owner     Owner     @relation(fields: [ownerId], references: [id])
+
+  @@index([ownerId])
+  @@index([expiresAt])
+}
+
+model Subscription {
+  id                 String        @id @default(auto()) @map("_id") @db.ObjectId
+  tenantId           String        @db.ObjectId
+  planCode           String
+  billingCycle       BillingCycle
+  status             SubStatus     @default(INCOMPLETE)
+  paymentMethod      PayMethod
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean       @default(false)
+  nextPlanCode       String? // ดาวน์เกรดมีผลรอบถัดไป
+  nextBillingCycle   BillingCycle? // เปลี่ยนรายเดือน/รายปี มีผลรอบถัดไป
+  price              Int? // สตางค์ต่อรอบที่ล็อกไว้ตอนสมัคร/เปลี่ยนแพลน (แก้ราคาแพลนแล้วร้านเดิมไม่เปลี่ยน)
+  failedAttempts     Int           @default(0) // ตัดบัตรอัตโนมัติไม่ผ่านกี่ครั้งในรอบนี้
+  noticeForPeriodEnd DateTime? // ส่งอีเมลแจ้งต่ออายุของรอบที่หมด ณ วันนี้แล้ว
+  lastNoticeAt       DateTime? // อีเมลเตือนค้างชำระครั้งล่าสุด
+  canceledAt         DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  tenant             Tenant        @relation(fields: [tenantId], references: [id])
+  payments           Payment[]
+
+  @@index([tenantId])
+  @@index([status, currentPeriodEnd])
+}
+
+model Payment {
+  id               String        @id @default(auto()) @map("_id") @db.ObjectId
+  subscriptionId   String        @db.ObjectId
+  provider         Provider
+  providerChargeId String?       @unique // chrg_...
+  method           PayMethod
+  kind             String        @default("initial") // initial | renewal | renewal_auto (cron ตัดบัตร) | upgrade (ส่วนต่าง)
+  planCode         String? // แพลนที่จ่ายรอบนี้ (renewal/upgrade)
+  billingCycle     BillingCycle?
+  amount           Int // สตางค์
+  currency         String        @default("THB")
+  status           PayStatus     @default(PENDING)
+  periodStart      DateTime
+  periodEnd        DateTime
+  idempotencyKey   String        @unique // subId:periodStart
+  qrImageUrl       String?
+  expiresAt        DateTime?
+  failureCode      String?
+  failureMessage   String?
+  paidAt           DateTime?
+  refundedAmount   Int           @default(0) // สตางค์ที่คืนแล้ว (คืนบางส่วนได้ คืนครบ = status REFUNDED)
+  refundedAt       DateTime?
+  refunds          Json? // [{ id: rfnd_..., amount, at, adminId, creditNoteId }]
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  subscription     Subscription  @relation(fields: [subscriptionId], references: [id])
+  invoices         Invoice[]
+
+  @@index([subscriptionId])
+  @@index([status, createdAt])
+}
+
+model WebhookEvent {
+  id              String    @id @default(auto()) @map("_id") @db.ObjectId
+  provider        Provider
+  providerEventId String
+  type            String
+  payload         Json
+  status          String    @default("received") // received | processed | failed | ignored
+  error           String?
+  attempts        Int       @default(0)
+  receivedAt      DateTime  @default(now())
+  processedAt     DateTime?
+
+  @@unique([provider, providerEventId])
+  @@index([status, receivedAt])
+}
+
+// outbox ส่งคำสั่งให้ POS (retry ได้)
+model ProvisioningJob {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  tenantId  String   @db.ObjectId
+  action    String // create | update_plan | suspend | resume | cancel
+  payload   Json
+  status    String   @default("pending") // pending | done | failed
+  attempts  Int      @default(0)
+  nextRunAt DateTime @default(now())
+  lastError String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, nextRunAt])
+  @@index([tenantId])
+}
+
+model Session {
+  id        String     @id @default(auto()) @map("_id") @db.ObjectId
+  tokenHash String     @unique // sha256 ของ cookie
+  ownerId   String?    @db.ObjectId
+  adminId   String?    @db.ObjectId
+  expiresAt DateTime
+  createdAt DateTime   @default(now())
+  owner     Owner?     @relation(fields: [ownerId], references: [id])
+  admin     AdminUser? @relation(fields: [adminId], references: [id])
+
+  @@index([expiresAt])
+}
+
+model AdminUser {
+  id                String     @id @default(auto()) @map("_id") @db.ObjectId
+  email             String     @unique
+  name              String
+  passwordHash      String
+  role              AdminRole  @default(VIEWER)
+  totpSecret        String? // 2FA: secret ที่เข้ารหัสแล้ว (AES-GCM ด้วย TOTP_ENCRYPTION_KEY)
+  totpPendingSecret String? // ระหว่างตั้งค่า ยังไม่ยืนยันรหัส
+  totpEnabledAt     DateTime?
+  totpLastStep      Int? // กันใช้รหัส 6 หลักเดิมซ้ำ
+  recoveryCodes     String[] // sha256 ของรหัสสำรอง ใช้ได้ครั้งละรหัส
+  isActive          Boolean    @default(true)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  sessions          Session[]
+  auditLogs         AuditLog[]
+}
+
+model AuditLog {
+  id         String    @id @default(auto()) @map("_id") @db.ObjectId
+  adminId    String    @db.ObjectId
+  action     String // tenant.suspend, tenant.extend, plan.update, payment.refund ...
+  targetType String
+  targetId   String
+  reason     String
+  before     Json?
+  after      Json?
+  createdAt  DateTime  @default(now())
+  admin      AdminUser @relation(fields: [adminId], references: [id])
+
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+// ใบกำกับภาษี/ใบลดหนี้ค่าเช่าแพลน
+model Invoice {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  number     String   @unique // INV-2611-00001 / CN-2611-00001
+  kind       String // tax_invoice | credit_note
+  paymentId  String   @db.ObjectId
+  tenantId   String   @db.ObjectId
+  seller     Json // ข้อมูลบริษัทเรา ณ วันออก
+  buyer      Json // ชื่อ ที่อยู่ taxId สาขา ณ วันออก
+  subtotal   Int // สตางค์ ก่อน VAT
+  vat        Int
+  total      Int
+  status     String   @default("issued") // issued | voided
+  replacesId String?  @db.ObjectId
+  issuedAt   DateTime @default(now())
+  payment    Payment  @relation(fields: [paymentId], references: [id])
+  tenant     Tenant   @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId])
+}
+
+// อีเมลที่ระบบส่ง (MAIL_DRIVER=log เก็บไว้ที่นี่อย่างเดียว ยังไม่ส่งจริงจนกว่าจะตั้ง SMTP)
+model EmailLog {
+  id        String    @id @default(auto()) @map("_id") @db.ObjectId
+  to        String
+  subject   String
+  body      String
+  kind      String // renewal_notice | payment_failed | past_due | suspended | canceled | receipt ...
+  tenantId  String?   @db.ObjectId
+  status    String    @default("logged") // logged | sent | failed
+  error     String?
+  attempts  Int       @default(0) // จำนวนครั้งที่ลองส่ง (smtp)
+  sentAt    DateTime?
+  retryable Boolean   @default(true) // false = อีเมลที่มีลิงก์ลับ ไม่ส่งซ้ำอัตโนมัติ
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+}
+
+// ผลการรันงานตั้งเวลาครั้งล่าสุด (ดูในหลังบ้าน > สถานะระบบ)
+model CronRun {
+  id             String    @id @map("_id") // billing | provisioning | maintenance
+  lastStartedAt  DateTime?
+  lastFinishedAt DateTime?
+  lastOk         Boolean?
+  lastSummary    Json?
+  lastError      String?
+  runCount       Int       @default(0)
+}
+
+// ตัวนับเลขเอกสารเรียงต่อกัน
+model Counter {
+  id    String @id @map("_id") // เช่น "INV-2611"
+  value Int    @default(0)
+}
+
+// บันทึก data migration ที่รันแล้ว (ใช้โดย scripts/db/migrate.ts)
+model DataMigration {
+  id        String   @id @map("_id") // ชื่อไฟล์ เช่น "0001_plan_limits_numeric"
+  appliedAt DateTime @default(now())
+
+  @@map("_migrations")
+}
+
+// jti ของ handoff token ที่ใช้ไปแล้ว (กันใช้ซ้ำ) ลบทิ้งได้หลังหมดอายุ
+model UsedToken {
+  id        String   @id @map("_id") // jti
+  expiresAt DateTime
+  usedAt    DateTime @default(now())
+
+  @@index([expiresAt])
+}
