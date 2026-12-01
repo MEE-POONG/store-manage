@@ -1,5 +1,6 @@
 node_modules
 .next
+.next-*
 out
 build
 .DS_Store
@@ -13,3 +14,11 @@ yarn-error.log*
 next-env.d.ts
 
 /data
+
+# ข้อมูลของ mock POS บนเครื่อง
+tools/mock-pos/data.json
+
+# ค่าตั้ง/ไฟล์สำรองบน server จริง (มีรหัสผ่าน/ข้อมูลลูกค้า)
+.env.mongo
+.env.production
+/backups

@@ -1,0 +1,24 @@
+# ============================================================================
+# ค่าตั้งแอป POS บน server จริง
+# คัดลอก: cp ops/env-pos-production.example pos-app/.env.local (ห้าม commit) แล้ว chmod 600 pos-app/.env.local
+# ตรวจความครบถ้วน (ไม่พิมพ์ค่าลับ): npm run check:prod
+# แก้ POS_ROOT_DOMAIN ต้อง npm run pos:build ใหม่ ค่าอื่นแค่ pm2 reload ecosystem.config.cjs
+# ห้ามเขียนคอมเมนต์ต่อท้ายค่าในบรรทัดเดียวกัน
+# ============================================================================
+
+# ฐานข้อมูลของแอป POS (คนละฐานข้อมูล/คนละผู้ใช้กับเว็บเช่าแพลน)
+# แบบ docker-compose.prod.yml (รหัสผ่านจาก .env.mongo):
+POS_DATABASE_URL=mongodb://sabaipos_pos_app:<MONGO_POS_PASSWORD>@127.0.0.1:27017/sabaipos_pos?authSource=admin&replicaSet=rs0&directConnection=true
+# แบบ MongoDB Atlas:
+# POS_DATABASE_URL=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/sabaipos_pos?retryWrites=true&w=majority
+
+# หน้าร้าน = https://<slug>.<POS_ROOT_DOMAIN> (ตรงกับ POS_APP_URL_TEMPLATE ของเว็บเช่าแพลน)
+POS_ROOT_DOMAIN=tech.com
+
+# เว็บเช่าแพลน: ภายใน (เครื่องเดียวกัน = http://127.0.0.1:3000) และสาธารณะ
+PLAN_RENTAL_URL=http://127.0.0.1:3000
+PLAN_RENTAL_PUBLIC_URL=https://store-management.tech.com
+
+# ต้องตรงกับ .env.local ของเว็บเช่าแพลนทุกตัวอักษร
+POS_API_SECRET=
+POS_SIGNING_SECRET=

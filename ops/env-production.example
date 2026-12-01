@@ -1,0 +1,84 @@
+# ============================================================================
+# ค่าตั้งสำหรับ server จริง
+# คัดลอก: cp ops/env-production.example .env.local บน server (ห้าม commit) แล้ว chmod 600 .env.local
+# ตรวจความครบถ้วน (ไม่พิมพ์ค่าลับ): npm run check:prod
+# แก้ค่าที่ขึ้นต้นด้วย NEXT_PUBLIC_ หรือ POS_APP_URL_TEMPLATE ต้อง npm run build ใหม่ ค่าอื่นแค่ pm2 reload ecosystem.config.cjs
+# ห้ามเขียนคอมเมนต์ต่อท้ายค่าในบรรทัดเดียวกัน
+# ============================================================================
+
+# ---- โดเมน ----
+# หน้าเว็บเช่าแพ็กเกจ = <NEXT_PUBLIC_MARKETING_SUBDOMAIN>.<NEXT_PUBLIC_ROOT_DOMAIN>
+NEXT_PUBLIC_ROOT_DOMAIN=tech.com
+NEXT_PUBLIC_MARKETING_SUBDOMAIN=store-management
+# ที่อยู่เต็มของเว็บ ใช้ในลิงก์อีเมล/ใบเสร็จ (https เท่านั้น)
+PUBLIC_APP_URL=https://store-management.tech.com
+# ตัวตั้งเวลาเรียกแอปบนเครื่องเดียวกัน (ไม่ผ่านอินเทอร์เน็ต)
+APP_INTERNAL_URL=http://127.0.0.1:3000
+
+# ---- ฐานข้อมูล MongoDB (ต้องมีรหัสผ่าน และเป็น replica set) ----
+# แบบ docker-compose.prod.yml (รหัสผ่านจาก .env.mongo):
+DATABASE_URL=mongodb://plan_rental_app:<MONGO_APP_PASSWORD>@127.0.0.1:27017/plan_rental?authSource=admin&replicaSet=rs0&directConnection=true
+# แบบ MongoDB Atlas:
+# DATABASE_URL=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/plan_rental?retryWrites=true&w=majority
+
+# ---- Super admin คนแรก (ใช้ตอน npm run db:seed ครั้งแรกเท่านั้น) ----
+# ใช้อีเมลจริงของทีม ไม่ใส่รหัสผ่าน = ระบบสุ่มให้และพิมพ์ออกหน้าจอครั้งเดียว (แนะนำ)
+ADMIN_BOOTSTRAP_EMAIL=
+ADMIN_BOOTSTRAP_PASSWORD=
+
+# ---- ค่าลับ: แต่ละตัวสร้างด้วย openssl rand -hex 32 ห้ามใช้ค่าซ้ำกัน ----
+# เซ็น cookie หน้าชำระเงิน/เข้าสู่ระบบ
+SESSION_SECRET=
+# เซ็น handoff token ส่งเจ้าของร้านเข้าแอป POS (ต้องตรงกับฝั่ง POS)
+POS_SIGNING_SECRET=
+# เซ็นคำขอระหว่างเรากับ POS ทั้งสองทาง (ต้องตรงกับฝั่ง POS)
+POS_API_SECRET=
+# ตัวตั้งเวลาใช้เรียก /api/cron/*
+CRON_SECRET=
+# เข้ารหัสความลับ 2FA ของทีมงาน ห้ามเปลี่ยนหลังเปิดใช้ (เปลี่ยน = ทุกคนต้องให้ Super admin รีเซ็ต 2FA)
+TOTP_ENCRYPTION_KEY=
+
+# ---- ชำระเงิน Omise (live key จาก Omise dashboard หลังเปิดบัญชีจริง) ----
+PAYMENT_PROVIDER=omise
+OMISE_PUBLIC_KEY=
+OMISE_SECRET_KEY=
+# ห้ามตั้ง ALLOW_MOCK_PAYMENTS บน production
+
+# ---- ใบกำกับภาษี: ข้อมูลบริษัทเรา (ผู้ขาย) ตาม ภ.พ.20 ----
+SELLER_NAME=
+SELLER_TAX_ID=
+SELLER_BRANCH=00000
+SELLER_ADDRESS=
+SELLER_PHONE=
+VAT_RATE=7
+
+# ---- อีเมล (SMTP ของผู้ให้บริการอีเมล เช่น Amazon SES, SendGrid, Mailgun, Google Workspace) ----
+MAIL_DRIVER=smtp
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+MAIL_FROM="SabaiPOS <no-reply@tech.com>"
+# อีเมลติดต่อที่แสดงบนเว็บ และเป็น reply-to ของทุกอีเมล
+SUPPORT_EMAIL=
+
+# ---- แอป POS (pos-app/ ในโปรเจกต์นี้ ค่าของแอป POS เองอยู่ที่ ops/env-pos-production.example) ----
+POS_CLIENT=http
+POS_API_URL=http://127.0.0.1:3001
+POS_APP_URL_TEMPLATE=https://{slug}.tech.com
+
+# ---- นโยบาย ----
+# ค้างชำระเกินกี่วันหลังหมดรอบแล้วระงับร้าน
+BILLING_GRACE_DAYS=7
+# ขอคืนเงินได้ภายในกี่วันหลังจ่าย (แสดงในหน้านโยบายการคืนเงิน)
+REFUND_WINDOW_DAYS=7
+# ตั้งเป็น 1 หลังฝ่ายกฎหมายตรวจหน้าเงื่อนไข/ความเป็นส่วนตัว/การคืนเงินแล้ว (ป้าย "ฉบับร่าง" จะหายไป)
+LEGAL_PAGES_REVIEWED=
+# บังคับ 2FA ทีมงาน: ไม่ตั้ง = บังคับบน production (แนะนำให้เว้นว่าง)
+ADMIN_REQUIRE_2FA=
+
+# ---- สำรองข้อมูล (npm run db:backup) ----
+BACKUP_DIR=/var/backups/plan-rental
+BACKUP_KEEP=14
+# ใช้ mongodump ใน container ของ docker-compose.prod.yml (ลบบรรทัดนี้ถ้าใช้ Atlas)
+BACKUP_DOCKER_CONTAINER=plan-rental-mongo-prod

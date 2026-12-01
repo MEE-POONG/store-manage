@@ -1,0 +1,347 @@
+// ฐานข้อมูลแอป POS (SabaiPOS) แยกจากฐานข้อมูลเว็บเช่าแพลน
+// - หลายร้านในฐานข้อมูลเดียว: ทุก collection ของร้านมี shopId และทุก query ต้องกรองด้วย shopId
+// - สินค้า/หมวดหมู่/บาร์โค้ดใช้ร่วมทั้งร้าน; สต็อก/บิล/ลิ้นชักเงินสดแยกตามสาขา
+// - เงินเก็บเป็นบาท (Float) แต่ฝั่ง server คำนวณเป็นสตางค์ (จำนวนเต็ม) แล้วปัดเป็น 2 ตำแหน่งก่อนเก็บ
+// - MongoDB ต้องเป็น replica set (ใช้ transaction) · ตั้งค่า/อัปเดต: npm run pos:db:setup
+
+generator client {
+  provider = "prisma-client-js"
+  // แยก client ของ POS ออกจาก client ของเว็บเช่าแพลน (คนละ schema คนละฐานข้อมูล)
+  output   = "../node_modules/@sabaipos/pos-db"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("POS_DATABASE_URL")
+}
+
+enum ShopStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELED
+}
+
+enum EmployeeRole {
+  OWNER
+  MANAGER
+  CASHIER
+}
+
+type PlanInfo {
+  code            String
+  name            String
+  branchLimit     Int?
+  employeeLimit   Int?
+  productLimit    Int?
+}
+
+type StoreProfile {
+  shopType       String  @default("retail")
+  phone          String  @default("")
+  addressLine    String  @default("")
+  subdistrict    String  @default("")
+  district       String  @default("")
+  province       String  @default("")
+  postcode       String  @default("")
+  promptPayId    String  @default("")
+  vatRegistered  Boolean @default(false)
+  taxpayerName   String  @default("")
+  taxId          String  @default("")
+  rdBranchCode   String  @default("00000")
+  vatRate        Float   @default(7)
+  vatIncluded    Boolean @default(true)
+  receiptFooter  String  @default("")
+  defaultOpeningCash Float @default(1000)
+}
+
+/// ร้าน 1 ร้าน = tenant 1 ตัวของเว็บเช่าแพลน (tenantId = id ฝั่งเช่าแพลน)
+model Shop {
+  id               String       @id @default(auto()) @map("_id") @db.ObjectId
+  tenantId         String       @unique
+  slug             String       @unique
+  name             String
+  status           ShopStatus   @default(ACTIVE)
+  plan             PlanInfo
+  currentPeriodEnd DateTime?
+  store            StoreProfile
+  ownerEmail       String
+  suspendReason    String?
+  canceledAt       DateTime?
+  /// ผลล่าสุดจาก entitlement API ของเว็บเช่าแพลน (cache 5 นาที, ใช้ต่อได้ถ้าเว็บเช่าแพลนล่ม)
+  entitlement      Json?
+  entitlementAt    DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  branches   Branch[]
+  employees  Employee[]
+  categories Category[]
+  products   Product[]
+}
+
+/// สาขา: รหัส B01, B02, ... เลขที่ใบเสร็จแยกตามสาขา
+model Branch {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId      String   @db.ObjectId
+  no          Int
+  code        String
+  name        String
+  address     String   @default("")
+  phone       String   @default("")
+  isActive    Boolean  @default(true)
+  receiptSeq  Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@unique([shopId, no])
+  @@unique([shopId, code])
+}
+
+/// ผู้ใช้ของร้าน (เจ้าของ/ผู้จัดการ/แคชเชียร์) สลับผู้ใช้ด้วย PIN
+/// เจ้าของคนแรกมาจากเว็บเช่าแพลน (เข้าผ่าน handoff ไม่มีรหัสผ่านฝั่ง POS)
+model Employee {
+  id            String       @id @default(auto()) @map("_id") @db.ObjectId
+  shopId        String       @db.ObjectId
+  code          String
+  name          String
+  role          EmployeeRole
+  /// scrypt ของ PIN 4-6 หลัก (null = ยังไม่ตั้ง PIN)
+  pinHash       String?
+  phone         String       @default("")
+  email         String?
+  avatarColor   String       @default("bg-emerald-600")
+  isActive      Boolean      @default(true)
+  /// เจ้าของบัญชีจากเว็บเช่าแพลน (ownerId ฝั่งนั้น) ลบ/ปิดไม่ได้
+  isAccountOwner Boolean     @default(false)
+  externalRef   String?
+  /// สาขาที่ทำงานได้ (เจ้าของเข้าได้ทุกสาขาเสมอ)
+  branchIds     String[]     @db.ObjectId
+  failedPins    Int          @default(0)
+  lockedUntil   DateTime?
+  deletedAt     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@unique([shopId, code])
+  @@index([shopId, isActive])
+}
+
+model Category {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @db.ObjectId
+  name      String
+  color     String
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@index([shopId])
+}
+
+/// สินค้าใช้ร่วมทั้งร้าน (ลบ = soft delete เพื่อให้บิลเก่ายังอ้างถึงได้)
+model Product {
+  id         String    @id @default(auto()) @map("_id") @db.ObjectId
+  shopId     String    @db.ObjectId
+  sku        String
+  barcode    String    @default("")
+  name       String
+  categoryId String?   @db.ObjectId
+  price      Float
+  cost       Float     @default(0)
+  minStock   Int       @default(0)
+  unit       String    @default("ชิ้น")
+  imageUrl   String    @default("")
+  emoji      String?
+  isActive   Boolean   @default(true)
+  deletedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@index([shopId, deletedAt])
+  @@index([shopId, barcode])
+  @@index([shopId, sku])
+}
+
+/// สต็อกคงเหลือของสินค้าในแต่ละสาขา
+model StockLevel {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @db.ObjectId
+  branchId  String   @db.ObjectId
+  productId String   @db.ObjectId
+  qty       Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([branchId, productId])
+  @@index([shopId, branchId])
+}
+
+model StockLog {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId         String   @db.ObjectId
+  branchId       String   @db.ObjectId
+  productId      String   @db.ObjectId
+  productName    String
+  barcode        String   @default("")
+  type           String // in | out | sale | void | adjust
+  quantityChange Int
+  previousStock  Int
+  newStock       Int
+  note           String   @default("")
+  performedBy    String?
+  createdAt      DateTime @default(now())
+
+  @@index([shopId, branchId, createdAt])
+}
+
+type SaleItem {
+  productId String
+  sku       String
+  barcode   String
+  name      String
+  price     Float
+  cost      Float
+  quantity  Int
+  unit      String
+  subtotal  Float
+}
+
+model Sale {
+  id            String     @id @default(auto()) @map("_id") @db.ObjectId
+  shopId        String     @db.ObjectId
+  branchId      String     @db.ObjectId
+  receiptNo     String
+  /// id ที่เครื่องขายสร้าง กันบิลซ้ำเมื่อกดซ้ำ/เน็ตหลุดแล้วส่งใหม่
+  clientRef     String
+  items         SaleItem[]
+  subtotal      Float
+  discount      Float
+  vatRate       Float
+  vatIncluded   Boolean
+  vatAmount     Float
+  total         Float
+  totalCost     Float
+  profit        Float
+  paymentMethod String // cash | promptpay | transfer | card
+  cashReceived  Float?
+  changeAmount  Float?
+  customerPhone String?
+  cashierId     String?
+  cashierName   String
+  status        String     @default("completed") // completed | voided
+  voidedBy      String?
+  voidedAt      DateTime?
+  createdAt     DateTime   @default(now())
+
+  @@unique([branchId, receiptNo])
+  @@unique([shopId, clientRef])
+  @@index([shopId, branchId, createdAt])
+}
+
+type DrawerMovement {
+  id          String
+  type        String // in | out
+  amount      Float
+  note        String
+  performedBy String?
+  createdAt   DateTime
+}
+
+/// ลิ้นชักเงินสดรายวันของแต่ละสาขา (dateKey = YYYY-MM-DD ตามเวลาไทย)
+model CashDrawer {
+  id                String           @id @default(auto()) @map("_id") @db.ObjectId
+  shopId            String           @db.ObjectId
+  branchId          String           @db.ObjectId
+  dateKey           String
+  openingCash       Float
+  movements         DrawerMovement[]
+  actualClosingCash Float?
+  status            String           @default("open") // open | closed
+  openedAt          DateTime         @default(now())
+  closedAt          DateTime?
+  closedBy          String?
+  note              String?
+  updatedAt         DateTime         @updatedAt
+
+  @@unique([branchId, dateKey])
+  @@index([shopId, branchId])
+}
+
+/// session ของเครื่อง POS (cookie ผูก host ของร้าน) เก็บแค่ hash ของ token
+model PosSession {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  tokenHash  String   @unique
+  shopId     String   @db.ObjectId
+  /// ผู้ที่ล็อกอินเครื่องนี้ (เจ้าของผ่าน handoff หรือพนักงานผ่าน PIN)
+  loginEmployeeId String @db.ObjectId
+  /// ผู้ใช้งานปัจจุบัน (สลับด้วย PIN ได้)
+  employeeId String   @db.ObjectId
+  branchId   String   @db.ObjectId
+  method     String // handoff | pin
+  userAgent  String   @default("")
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([shopId])
+  @@index([expiresAt])
+}
+
+/// jti ของ handoff token ที่ใช้แล้ว (กันใช้ซ้ำ) ลบได้หลังหมดอายุ
+model UsedHandoff {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  jti       String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+/// คำสั่งจากเว็บเช่าแพลน (สร้าง/ระงับ/เปิด/ยกเลิก/เปลี่ยนแพลน) ไว้ตรวจย้อนหลัง
+model ProvisioningLog {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  tenantId  String
+  action    String
+  requestId String?
+  detail    Json?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+/// บันทึกการทำงานสำคัญในร้าน (ยกเลิกบิล, เปลี่ยนสิทธิ์, ปรับสต็อก ฯลฯ)
+model AuditLog {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId     String   @db.ObjectId
+  branchId   String?  @db.ObjectId
+  employeeId String?  @db.ObjectId
+  actor      String
+  action     String
+  detail     Json?
+  createdAt  DateTime @default(now())
+
+  @@index([shopId, createdAt])
+}
+
+/// data migration ที่รันแล้ว (npm run pos:db:migrate)
+model DataMigration {
+  id        String   @id @map("_id")
+  appliedAt DateTime @default(now())
+}
+
+/// รูปสินค้าที่อัปโหลดจากเครื่อง (ย่อที่หน้าจอแล้ว ≤ 300KB) เสิร์ฟที่ /api/pos/images/{id}
+model ProductImage {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @db.ObjectId
+  mime      String
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([shopId])
+}

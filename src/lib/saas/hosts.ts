@@ -29,7 +29,14 @@ function protoOf(proto: string | null | undefined): string {
   return proto === "https" ? "https" : "http";
 }
 
+/**
+ * ที่อยู่แอป POS ของร้าน (แอปของทีม POS แยกจากเรา) จาก POS_APP_URL_TEMPLATE
+ * บนเครื่อง: http://{slug}.localhost:3001 (mock POS) / production: https://{slug}.tech.com
+ * ไม่ได้ตั้ง = ใช้ host เดียวกับเว็บเรา (พอร์ตเดิม) แบบเดโมเก่า
+ */
 export function shopOrigin(slug: string, hostHeader?: string | null, proto?: string | null) {
+  const tpl = process.env.POS_APP_URL_TEMPLATE;
+  if (tpl) return tpl.replace("{slug}", slug).replace(/\/$/, "");
   return `${protoOf(proto)}://${slug}.${ROOT_DOMAIN}${portOf(hostHeader)}`;
 }
 

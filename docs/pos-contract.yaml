@@ -1,0 +1,253 @@
+openapi: 3.0.3
+info:
+  title: SabaiPOS plan-rental <-> POS contract
+  version: "1.0.0"
+  description: |
+    สัญญาระหว่าง "เว็บเช่าแพลน" (แอปนี้) กับ "แอป POS" (ทีม POS) เวอร์ชัน 1
+    คำอธิบายภาษาไทยและเงื่อนไขทางธุรกิจอยู่ใน docs/pos-requirements.md
+
+    มี 3 ส่วน
+      1. Provisioning API: POS เปิดให้เว็บเช่าแพลนเรียก (/internal/v1/...)
+      2. Entitlement API: เว็บเช่าแพลนเปิดให้ POS เรียก (/api/internal/v1/...)
+      3. Handoff: เจ้าของร้านเข้า POS ด้วย token ใช้ครั้งเดียว (GET {POS_APP}/auth/callback?token=...)
+
+    ## การยืนยันตัวตน (ทั้งสองทาง)
+    ทุกคำขอต้องมี header
+      X-Pos-Timestamp: วินาที unix ณ ตอนส่ง
+      X-Pos-Signature: hex(HMAC-SHA256(POS_API_SECRET, "{timestamp}.{METHOD}.{path}.{body}"))
+    path = pathname + query string ตามที่ส่งจริง, body = ข้อความ JSON ตามที่ส่งจริง ("" ถ้าไม่มี)
+    ผู้รับต้องปฏิเสธ (401) ถ้าลายเซ็นไม่ตรง หรือ timestamp ห่างจากเวลาปัจจุบันเกิน 300 วินาที
+    ตัวอย่างโค้ด: src/lib/server/pos/signature.ts และ tools/lib-env.mjs
+
+    ## Idempotency และการลองใหม่
+    เว็บเช่าแพลนส่งคำสั่งผ่าน outbox ที่ลองใหม่อัตโนมัติ (1, 5, 15, 60 นาที สูงสุด 10 ครั้ง)
+    คำสั่งเดิมอาจมาซ้ำได้ ทุก endpoint ต้องทำซ้ำได้โดยผลไม่เปลี่ยน
+    X-Request-Id / Idempotency-Key = id ของงานฝั่งเรา (เหมือนเดิมทุกครั้งที่ลองใหม่)
+    คำสั่งของร้านเดียวกันส่งตามลำดับ งานถัดไปจะรอจนงานก่อนหน้าสำเร็จ
+    รหัสตอบกลับ: 2xx = สำเร็จ, 408/409/425/429/5xx/timeout(10 วิ) = เราจะลองใหม่,
+    4xx อื่น = ผิดสัญญา เราจะหยุดและให้ทีมงานตรวจ
+
+    ## Handoff token (JWT HS256, เซ็นด้วย POS_SIGNING_SECRET)
+    claims: aud="pos", sub=ownerId, tenantId, slug, email, name, jti, iat, exp (อายุ 60 วินาที)
+    POS ต้องตรวจ: ลายเซ็น, aud, exp, slug ตรงกับร้านที่เปิด, jti ยังไม่เคยใช้ (จำไว้อย่างน้อยจนหมดอายุ)
+    แล้วสร้าง session ของ POS เอง และ redirect ไปหน้าแรกของร้าน (ไม่ใส่ token ใน URL ต่อ)
+    ตัวอย่าง: tools/mock-pos/server.mjs (verifyHandoff)
+  x-shared-secrets:
+    POS_API_SECRET: HMAC ของ API ทั้งสองทาง
+    POS_SIGNING_SECRET: ลายเซ็น handoff token
+servers:
+  - url: http://127.0.0.1:3001
+    description: Mock POS บนเครื่อง (npm run mock-pos)
+  - url: http://127.0.0.1:3000
+    description: เว็บเช่าแพลนบนเครื่อง (สำหรับ Entitlement API)
+security:
+  - posSignature: []
+paths:
+  /internal/v1/tenants:
+    post:
+      tags: [Provisioning (POS implements)]
+      summary: สร้างร้านใหม่ (ร้านเปล่า + สาขาที่ 1 + บัญชีเจ้าของ)
+      description: |
+        เรียกหลังลูกค้าชำระเงินรอบแรกสำเร็จ idempotent ตาม tenantId:
+        ถ้ามีร้าน tenantId นี้แล้ว ต้องตอบ 200 พร้อม posTenantRef เดิม (ไม่สร้างซ้ำ)
+        slug ซ้ำกับร้านอื่น (tenantId ต่างกัน) ตอบ 422
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTenant" }
+      responses:
+        "201": { description: สร้างแล้ว, content: { application/json: { schema: { $ref: "#/components/schemas/CreateTenantResult" } } } }
+        "200": { description: มีอยู่แล้ว (เรียกซ้ำ), content: { application/json: { schema: { $ref: "#/components/schemas/CreateTenantResult" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+  /internal/v1/tenants/{tenantId}/plan:
+    patch:
+      tags: [Provisioning (POS implements)]
+      summary: เปลี่ยนแพลน / ลิมิต (อัปเกรดมีผลทันที ดาวน์เกรดมีผลรอบถัดไป ฝั่งเราจะส่งมาเมื่อมีผล)
+      parameters: [{ $ref: "#/components/parameters/TenantId" }, { $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              properties:
+                plan: { $ref: "#/components/schemas/Plan" }
+                currentPeriodEnd: { type: string, format: date-time, nullable: true }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /internal/v1/tenants/{tenantId}/suspend:
+    post:
+      tags: [Provisioning (POS implements)]
+      summary: ระงับร้าน (ค้างชำระเกินกำหนด / ทีมงานระงับ) ข้อมูลต้องไม่หาย
+      parameters: [{ $ref: "#/components/parameters/TenantId" }, { $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /internal/v1/tenants/{tenantId}/resume:
+    post:
+      tags: [Provisioning (POS implements)]
+      summary: เปิดร้านที่ถูกระงับอีกครั้ง
+      parameters: [{ $ref: "#/components/parameters/TenantId" }, { $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { currentPeriodEnd: { type: string, format: date-time, nullable: true } } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /internal/v1/tenants/{tenantId}/cancel:
+    post:
+      tags: [Provisioning (POS implements)]
+      summary: ยกเลิกร้าน (หยุดใช้งานถาวร ระยะเวลาเก็บข้อมูลก่อนลบให้ตกลงกัน ดู pos-requirements.md)
+      parameters: [{ $ref: "#/components/parameters/TenantId" }, { $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /internal/v1/tenants/{tenantId}/usage:
+    get:
+      tags: [Provisioning (POS implements)]
+      summary: การใช้งานปัจจุบัน (แสดงในหลังบ้านและใช้ตรวจตอนดาวน์เกรด)
+      parameters: [{ $ref: "#/components/parameters/TenantId" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activeBranches, employees, products]
+                properties:
+                  activeBranches: { type: integer, example: 1 }
+                  employees: { type: integer, example: 1 }
+                  products: { type: integer, example: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/internal/v1/tenants/{slug}/entitlement:
+    get:
+      tags: [Entitlement (plan-rental implements)]
+      summary: POS ถามสิทธิ์ของร้าน (ใช้ได้ไหม / แพลน / ลิมิต)
+      description: |
+        POS ควร cache ผล 5 นาที และถ้าเรียกไม่ได้ ให้ใช้ค่าล่าสุดที่ cache ไว้ต่อ (ร้านต้องขายได้แม้เว็บเช่าแพลนล่ม)
+        active=false -> แสดงหน้าระงับพร้อมลิงก์ manageUrl, status=past_due -> ใช้ได้แต่แสดงแถบเตือน
+      servers: [{ url: http://127.0.0.1:3000 }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string, pattern: "^[a-z0-9-]{1,63}$" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entitlement" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+components:
+  securitySchemes:
+    posSignature:
+      type: apiKey
+      in: header
+      name: X-Pos-Signature
+      description: ดู "การยืนยันตัวตน" ด้านบน (ต้องส่งคู่กับ X-Pos-Timestamp)
+  parameters:
+    TenantId: { name: tenantId, in: path, required: true, schema: { type: string, example: 6745f0c2a1b2c3d4e5f60718 } }
+    RequestId: { name: X-Request-Id, in: header, required: false, schema: { type: string }, description: id ของงานฝั่งเรา คงที่ทุกครั้งที่ลองใหม่ }
+  responses:
+    Ok: { description: สำเร็จ, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, status: { type: string } } } } } }
+    Unauthorized: { description: ลายเซ็นไม่ถูกต้อง / หมดเวลา, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    NotFound: { description: ไม่พบร้าน, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Invalid: { description: ข้อมูลไม่ถูกต้อง (ไม่ลองใหม่), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  schemas:
+    Error: { type: object, properties: { error: { type: string } } }
+    Limits:
+      type: object
+      description: null = ไม่จำกัด
+      properties:
+        branches: { type: integer, nullable: true, example: 1 }
+        employees: { type: integer, nullable: true, example: 10 }
+        products: { type: integer, nullable: true, example: null }
+    Plan:
+      type: object
+      required: [code, name, limits]
+      properties:
+        code: { type: string, example: pro }
+        name: { type: string, example: Pro }
+        limits: { $ref: "#/components/schemas/Limits" }
+    CreateTenant:
+      type: object
+      required: [tenantId, slug, name, status, plan, owner, store, firstBranch, seed]
+      properties:
+        tenantId: { type: string, description: id ร้านฝั่งเรา (ใช้กันสร้างซ้ำ) }
+        slug: { type: string, pattern: "^[a-z0-9-]{1,63}$", description: "ที่อยู่ร้าน {slug}.tech.com" }
+        name: { type: string }
+        status: { type: string, enum: [active] }
+        plan: { $ref: "#/components/schemas/Plan" }
+        currentPeriodEnd: { type: string, format: date-time, nullable: true }
+        owner:
+          type: object
+          required: [email, name, phone]
+          description: เจ้าของร้าน = ผู้ใช้คนแรก สิทธิ์สูงสุด เห็นทุกสาขา (ล็อกอินผ่าน handoff ไม่มีรหัสผ่านฝั่ง POS)
+          properties: { email: { type: string }, name: { type: string }, phone: { type: string } }
+        store:
+          type: object
+          description: ข้อมูลร้านสำหรับหัวใบเสร็จของร้าน (ร้านแก้เองต่อได้ในแอป POS)
+          properties:
+            shopType: { type: string, enum: [minimart, retail, cafe, other] }
+            phone: { type: string }
+            address:
+              type: object
+              properties: { line1: { type: string }, subdistrict: { type: string }, district: { type: string }, province: { type: string }, postcode: { type: string } }
+            promptPayId: { type: string, nullable: true }
+            vatRegistered: { type: boolean }
+            taxpayerName: { type: string, nullable: true }
+            taxId: { type: string, nullable: true }
+            rdBranchCode: { type: string, nullable: true, example: "00000" }
+            vatRate: { type: number, example: 7 }
+            vatMode: { type: string, enum: [included, excluded] }
+            receiptFooter: { type: string, nullable: true }
+        firstBranch:
+          type: object
+          required: [no, code, name]
+          properties:
+            no: { type: integer, enum: [1] }
+            code: { type: string, example: B01 }
+            name: { type: string, example: สาขาหลัก }
+        seed: { type: string, enum: [empty], description: ร้านใหม่ต้องว่าง ไม่มีสินค้าตัวอย่าง }
+    CreateTenantResult:
+      type: object
+      required: [posTenantRef]
+      properties:
+        posTenantRef: { type: string, description: id ร้านฝั่ง POS (เราเก็บไว้อ้างอิง) }
+        created: { type: boolean }
+    Entitlement:
+      type: object
+      properties:
+        contract: { type: integer, example: 1 }
+        tenantId: { type: string }
+        posTenantRef: { type: string, nullable: true }
+        slug: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [pending_payment, provisioning, active, past_due, suspended, canceled] }
+        active: { type: boolean, description: true เมื่อ status เป็น active หรือ past_due }
+        planCode: { type: string }
+        planName: { type: string }
+        limits: { $ref: "#/components/schemas/Limits" }
+        currentPeriodEnd: { type: string, format: date-time, nullable: true }
+        manageUrl: { type: string, description: ลิงก์ไปหน้าจัดการแพ็กเกจบนเว็บเช่าแพลน }
+        checkedAt: { type: string, format: date-time }

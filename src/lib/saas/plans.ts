@@ -1,5 +1,6 @@
 // แพ็กเกจที่เปิดให้เช่า (ใช้ทั้งฝั่ง client และ server)
-export type PlanId = "starter" | "pro" | "business";
+// รหัสแพลน (ตั้งต้น starter | pro | business; admin เพิ่มแพลนใหม่ได้)
+export type PlanId = string;
 export type BillingCycle = "monthly" | "yearly";
 
 export interface Plan {
@@ -10,6 +11,8 @@ export interface Plan {
   yearlyPrice: number; // บาท/ปี (จ่ายรายปี)
   highlight?: boolean;
   limits: { branches: string; employees: string; products: string };
+  /** สิทธิ์เป็นตัวเลขสำหรับระบบ (null = ไม่จำกัด) ใช้ seed DB และส่งให้ POS */
+  quota: { branches: number | null; employees: number | null; products: number | null };
   features: string[];
 }
 
@@ -21,6 +24,7 @@ export const PLANS: Plan[] = [
     monthlyPrice: 299,
     yearlyPrice: 2990,
     limits: { branches: "1 สาขา", employees: "2 คน", products: "500 รายการ" },
+    quota: { branches: 1, employees: 2, products: 500 },
     features: [
       "หน้าขาย POS + สแกนบาร์โค้ด",
       "จัดการสต็อกพื้นฐาน",
@@ -36,6 +40,7 @@ export const PLANS: Plan[] = [
     yearlyPrice: 5990,
     highlight: true,
     limits: { branches: "1 สาขา", employees: "10 คน", products: "ไม่จำกัด" },
+    quota: { branches: 1, employees: 10, products: null },
     features: [
       "ทุกอย่างใน Starter",
       "แดชบอร์ดยอดขาย & กำไร",
@@ -51,6 +56,7 @@ export const PLANS: Plan[] = [
     monthlyPrice: 1290,
     yearlyPrice: 12900,
     limits: { branches: "สูงสุด 5 สาขา", employees: "ไม่จำกัด", products: "ไม่จำกัด" },
+    quota: { branches: 5, employees: null, products: null },
     features: [
       "ทุกอย่างใน Pro",
       "รายงานรวมหลายสาขา",
@@ -68,8 +74,10 @@ export function priceFor(plan: Plan, cycle: BillingCycle): number {
   return cycle === "yearly" ? plan.yearlyPrice : plan.monthlyPrice;
 }
 
+/** แสดงเงินบาท: จำนวนเต็มไม่มีทศนิยม (฿299) มีเศษสตางค์แสดง 2 ตำแหน่ง (฿299.93) ไม่ปัดเศษทิ้ง */
 export function formatBaht(n: number): string {
-  return "฿" + n.toLocaleString("th-TH", { maximumFractionDigits: 0 });
+  const satang = Math.round(n * 100);
+  const whole = satang % 100 === 0;
+  return "฿" + (satang / 100).toLocaleString("th-TH", { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 });
 }
 
-export const TRIAL_DAYS = 14;
