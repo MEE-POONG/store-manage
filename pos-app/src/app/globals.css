@@ -27,3 +27,13 @@
   background: #94a3b8;
 }
 
+
+/* พิมพ์ใบเสร็จ: มีใบเสร็จเปิดอยู่ = พิมพ์เฉพาะใบเสร็จ ซ่อนหน้าแอปที่อยู่ด้านหลังทั้งหมด */
+@media print {
+  body:has(> .receipt-portal) > *:not(.receipt-portal) {
+    display: none !important;
+  }
+  body:has(> .receipt-portal) {
+    background: #fff !important;
+  }
+}

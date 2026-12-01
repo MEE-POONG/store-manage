@@ -195,6 +195,7 @@ export function POSProvider({ children, initial }: { children: React.ReactNode; 
 
   const handleAuthFailure = (status: number, body: { code?: string }) => {
     if (status === 401) window.location.href = "/login";
+    else if (status === 403 && body.code === "no_branch") window.location.href = "/auth/signout?reason=branch";
     else if (status === 403 && body.code === "suspended") window.location.reload();
   };
 

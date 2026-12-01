@@ -11,6 +11,7 @@ import { buildBootstrap } from "./bootstrap";
 import { toCategory, toDrawer, toProduct, toSale, toStockLog } from "./serialize";
 import { computeTotals, round2, bangkokDateKey } from "@/lib/shared/money";
 import { roleToDb } from "@/lib/shared/permissions";
+import { normalizePromptPayId } from "@/lib/shared/promptpay";
 import type { EmployeeRole, PaymentMethod } from "@/types/pos";
 
 /**
@@ -140,6 +141,11 @@ async function createSale(ctx: ApiCtx, a: Args) {
 
   const done = await db.sale.findUnique({ where: { shopId_clientRef: { shopId: ctx.shop.id, clientRef } } });
   if (done) return saleResult(ctx, done.id, true);
+
+  // ปิดกะของวันนี้แล้ว = ห้ามขายต่อ (ยอดลิ้นชักที่นับปิดกะจะไม่ตรง) ต้องให้ผู้จัดการ/เจ้าของเปิดกะอีกครั้งก่อน
+  const drawer = await db.cashDrawer.findUnique({ where: { branchId_dateKey: { branchId: ctx.branch.id, dateKey: bangkokDateKey() } } });
+  if (drawer?.status === "closed")
+    throw new ApiError(409, "ปิดกะของวันนี้แล้ว ขายต่อไม่ได้ ให้ผู้จัดการหรือเจ้าของร้านเปิดกะอีกครั้งที่ปุ่มลิ้นชัก", "drawer_closed");
 
   const products = await db.product.findMany({ where: { shopId: ctx.shop.id, id: { in: [...qtyById.keys()] }, deletedAt: null } });
   if (products.length !== qtyById.size) throw invalid("มีสินค้าที่ถูกลบไปแล้วในตะกร้า กรุณาลบออกแล้วลองใหม่");
@@ -468,6 +474,15 @@ async function deleteCategory(ctx: ApiCtx, a: Args) {
 }
 
 // ---------- ตั้งค่าร้าน / สาขา ----------
+/** หมายเลขพร้อมเพย์ของร้าน (ใช้สร้าง QR รับเงิน): ว่าง หรือ เบอร์ 10 หลัก / เลข 13 หลัก / e-Wallet 15 หลัก */
+function promptPayIdOf(raw: unknown): string {
+  const s = str(raw, 30);
+  if (!s) return "";
+  const id = normalizePromptPayId(s);
+  if (!id) throw invalid("หมายเลขพร้อมเพย์ต้องเป็นเบอร์มือถือ 10 หลัก เลขบัตรประชาชน/ผู้เสียภาษี 13 หลัก หรือ e-Wallet 15 หลัก");
+  return id;
+}
+
 async function updateSettings(ctx: ApiCtx, a: Args) {
   need(ctx.perms.canManageSettings, "เฉพาะเจ้าของร้านแก้ไขการตั้งค่าได้");
   const storeName = str(a.storeName, 100);
@@ -494,7 +509,7 @@ async function updateSettings(ctx: ApiCtx, a: Args) {
         taxpayerName: str(a.taxpayerName, 150),
         vatRegistered,
         rdBranchCode: rd.padStart(5, "0").slice(-5),
-        promptPayId: str(a.promptPayId, 20).replace(/[^\d]/g, ""),
+        promptPayId: promptPayIdOf(a.promptPayId),
         vatRate: vatRegistered ? vatRate : 0,
         vatIncluded: a.vatIncluded !== false,
         receiptFooter: str(a.receiptFooter, 300),

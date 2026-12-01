@@ -20,14 +20,15 @@ export default function TenantActions({
   status,
   hasPeriod,
   notes,
-  failedJobs,
+  retryableJobs,
   allowed,
 }: {
   tenantId: string;
   status: string;
   hasPeriod: boolean;
   notes: string;
-  failedJobs: number;
+  /** งานส่งให้ POS ที่ล้มเหลวหรือรอลองใหม่ */
+  retryableJobs: number;
   allowed: Record<Action, boolean>;
 }) {
   const router = useRouter();
@@ -43,7 +44,7 @@ export default function TenantActions({
     resume: status === "SUSPENDED",
     extend: hasPeriod,
     note: true,
-    retry: failedJobs > 0,
+    retry: retryableJobs > 0,
   };
 
   const run = async () => {

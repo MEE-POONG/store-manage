@@ -603,6 +603,7 @@ export default function CashDrawerModal() {
                               hour: "2-digit",
                               minute: "2-digit",
                             })}
+                            {m.performedBy && <> · โดย {m.performedBy}</>}
                           </p>
                         </div>
 

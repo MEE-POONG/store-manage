@@ -35,7 +35,8 @@ export default async function ShopHome() {
       const reason = String(e.extra?.reason ?? "suspended") as "suspended" | "canceled" | "not_ready";
       return <ShopMessage kind={reason} name={shop.name} manageUrl={manageUrlOf(shop.entitlement as Entitlement | null)} />;
     }
-    if (e.code === "forbidden") redirect("/login?error=branch");
+    // ออกจากระบบก่อน (ลบ session) ไม่งั้น /login เห็น session แล้วส่งกลับมาที่ / วนไม่จบ
+    if (e.code === "no_branch" || e.code === "forbidden") redirect("/auth/signout?reason=branch");
     throw e;
   }
 }

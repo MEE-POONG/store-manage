@@ -256,13 +256,16 @@ export async function loadOwnedSub(ownerId: string, tenantId: string) {
   return { tenant, sub: tenant.subscriptions[0] };
 }
 
-/** ส่วนต่างอัปเกรดตามวันที่เหลือของรอบ (สตางค์) */
+/**
+ * ส่วนต่างอัปเกรดตาม "จำนวนวัน" ที่เหลือของรอบ (สตางค์)
+ * นับเป็นวันเต็ม (เศษวันปัดขึ้น) ยอดจึงคงที่ทั้งวัน: ยอดที่หน้าเว็บแสดงกับยอดที่ตัดตอนกดจ่ายตรงกัน
+ * (เดิมคิดเป็นมิลลิวินาที ยอดขยับระหว่างเปิดหน้ากับกดจ่าย เช่น แสดง 990.22 แต่ตัด 990.20)
+ */
 export function prorate(sub: Subscription, curPrice: number, newFullPrice: number, now = new Date()) {
   if (!sub.currentPeriodStart || !sub.currentPeriodEnd) return newFullPrice - curPrice;
-  const total = sub.currentPeriodEnd.getTime() - sub.currentPeriodStart.getTime();
-  const left = Math.max(0, sub.currentPeriodEnd.getTime() - now.getTime());
-  if (total <= 0) return 0;
-  return Math.max(0, Math.round(((newFullPrice - curPrice) * left) / total));
+  const totalDays = Math.max(1, Math.round((sub.currentPeriodEnd.getTime() - sub.currentPeriodStart.getTime()) / DAY));
+  const leftDays = Math.min(totalDays, Math.max(0, Math.ceil((sub.currentPeriodEnd.getTime() - now.getTime()) / DAY)));
+  return Math.max(0, Math.round(((newFullPrice - curPrice) * leftDays) / totalDays));
 }
 
 export type PayPurpose = { kind: "renewal" } | { kind: "upgrade"; planCode: string };
@@ -293,10 +296,21 @@ export async function quote(ctx: NonNullable<Awaited<ReturnType<typeof loadOwned
 export async function ownerPay(
   ctx: NonNullable<Awaited<ReturnType<typeof loadOwnedSub>>>,
   purpose: PayPurpose,
-  opts: { method: "card" | "promptpay"; cardToken?: string; useSavedCard?: boolean; mockOutcome?: "success" | "fail"; returnUri: string }
+  opts: {
+    method: "card" | "promptpay";
+    cardToken?: string;
+    useSavedCard?: boolean;
+    mockOutcome?: "success" | "fail";
+    returnUri: string;
+    /** ยอด (สตางค์) ที่หน้าเว็บแสดงให้ผู้ใช้เห็น */
+    expectedAmount?: number;
+  }
 ): Promise<ChargeView & { paymentId?: string; applied?: boolean }> {
   const q = await quote(ctx, purpose);
   if ("error" in q) throw new ChargeError(q.error!, 409);
+  // ยอดที่ผู้ใช้เห็นบนหน้าต้องเป็นยอดที่ตัดจริง: ถ้าเปลี่ยนไป (ข้ามวัน/ราคาแพ็กเกจเปลี่ยน) ให้โหลดหน้าใหม่ก่อน
+  if (opts.expectedAmount != null && opts.expectedAmount !== q.amount)
+    throw new ChargeError(`ยอดชำระเปลี่ยนเป็น ${mailFmt.baht(q.amount)} กรุณาโหลดหน้าใหม่แล้วตรวจยอดก่อนจ่าย`, 409);
   const { sub, tenant } = ctx;
   const method: PayMethod = opts.method === "promptpay" ? "PROMPTPAY" : "CARD";
 

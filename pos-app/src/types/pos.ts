@@ -154,6 +154,7 @@ export interface StoreSettings {
   branchNo: number; // แสดงเป็น "สาขาที่ N · ชื่อ"
   branchCode: string;
   branchAddress: string;
+  branchPhone: string; // ว่าง = ใช้เบอร์ร้าน
   taxId: string;
   taxpayerName: string;
   vatRegistered: boolean;

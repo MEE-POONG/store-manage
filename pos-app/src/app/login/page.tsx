@@ -23,6 +23,7 @@ export default async function LoginPage(props: { searchParams: Promise<{ error?:
   const { ent } = await getEntitlement(shop);
   const access = accessOf(shop, ent);
   if (!access.ok) return <ShopMessage kind={access.reason} name={shop.name} manageUrl={manageUrlOf(ent)} />;
-  if (await readSession(shop)) redirect("/");
+  // มี error = เพิ่งถูกพามาจากหน้าร้าน ห้ามส่งกลับไปที่ / อีก (กันวนรีไดเรกต์)
+  if (!sp.error && (await readSession(shop))) redirect("/");
   return <LoginForm shopName={shop.name} ownerUrl={account} error={sp.error ? ERRORS[sp.error] ?? null : null} />;
 }

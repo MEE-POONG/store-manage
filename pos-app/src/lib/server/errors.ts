@@ -3,7 +3,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    public code?: "unauthorized" | "forbidden" | "suspended" | "limit" | "conflict" | "invalid" | "not_found" | "rate_limited",
+    public code?: "unauthorized" | "forbidden" | "no_branch" | "drawer_closed" | "suspended" | "limit" | "conflict" | "invalid" | "not_found" | "rate_limited",
     public extra?: Record<string, unknown>
   ) {
     super(message);

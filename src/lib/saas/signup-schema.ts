@@ -1,5 +1,5 @@
 // ตรวจข้อมูลฟอร์มสมัคร 3 ขั้น (ใช้ทั้งฝั่ง browser และ server)
-import { normalizeSlug, validateSlugFormat } from "./slug";
+import { validateSlugFormat } from "./slug";
 import type { BillingCycle, PlanId } from "./plans";
 
 export const SHOP_TYPES = [
@@ -107,7 +107,7 @@ export function coerceSignup(body: Record<string, unknown>): SignupInput {
   return {
     plan,
     billingCycle: body.billingCycle === "yearly" ? "yearly" : "monthly",
-    slug: normalizeSlug(str(body.slug, 60)),
+    slug: str(body.slug, 60).toLowerCase(), // ตรวจรูปแบบใน validateStep1 (ไม่แก้ค่าที่ผู้ใช้ยืนยันแล้ว)
     ownerName: str(body.ownerName, 100),
     email: str(body.email, 200).toLowerCase(),
     ownerPhone: digits(str(body.ownerPhone, 30)),
