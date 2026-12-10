@@ -109,6 +109,8 @@ model Plan {
   sortOrder    Int        @default(0)
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
+
+  @@map("saas_Plan")
 }
 
 // ร้าน (1 slug = 1 ร้าน, สาขาอยู่ฝั่ง POS)
@@ -130,6 +132,8 @@ model Tenant {
   invoices      Invoice[]
 
   @@index([status])
+
+  @@map("saas_Tenant")
 }
 
 // เจ้าของร้าน (บัญชีบนเว็บเช่าแพลน)
@@ -148,6 +152,8 @@ model Owner {
   tenants            Tenant[]
   sessions           Session[]
   resetTokens        PasswordResetToken[]
+
+  @@map("saas_Owner")
 }
 
 // ลิงก์ตั้งรหัสผ่านใหม่ของเจ้าของร้าน (เก็บแค่ sha256 ใช้ได้ครั้งเดียว หมดอายุ 60 นาที)
@@ -162,6 +168,8 @@ model PasswordResetToken {
 
   @@index([ownerId])
   @@index([expiresAt])
+
+  @@map("saas_PasswordResetToken")
 }
 
 model Subscription {
@@ -188,6 +196,8 @@ model Subscription {
 
   @@index([tenantId])
   @@index([status, currentPeriodEnd])
+
+  @@map("saas_Subscription")
 }
 
 model Payment {
@@ -220,6 +230,8 @@ model Payment {
 
   @@index([subscriptionId])
   @@index([status, createdAt])
+
+  @@map("saas_Payment")
 }
 
 model WebhookEvent {
@@ -236,6 +248,8 @@ model WebhookEvent {
 
   @@unique([provider, providerEventId])
   @@index([status, receivedAt])
+
+  @@map("saas_WebhookEvent")
 }
 
 // outbox ส่งคำสั่งให้ POS (retry ได้)
@@ -253,6 +267,8 @@ model ProvisioningJob {
 
   @@index([status, nextRunAt])
   @@index([tenantId])
+
+  @@map("saas_ProvisioningJob")
 }
 
 model Session {
@@ -266,6 +282,8 @@ model Session {
   admin     AdminUser? @relation(fields: [adminId], references: [id])
 
   @@index([expiresAt])
+
+  @@map("saas_Session")
 }
 
 model AdminUser {
@@ -284,6 +302,8 @@ model AdminUser {
   updatedAt         DateTime   @updatedAt
   sessions          Session[]
   auditLogs         AuditLog[]
+
+  @@map("saas_AdminUser")
 }
 
 model AuditLog {
@@ -300,6 +320,8 @@ model AuditLog {
 
   @@index([targetType, targetId])
   @@index([createdAt])
+
+  @@map("saas_AuditLog")
 }
 
 // ใบกำกับภาษี/ใบลดหนี้ค่าเช่าแพลน
@@ -321,6 +343,8 @@ model Invoice {
   tenant     Tenant   @relation(fields: [tenantId], references: [id])
 
   @@index([tenantId])
+
+  @@map("saas_Invoice")
 }
 
 // อีเมลที่ระบบส่ง (MAIL_DRIVER=log เก็บไว้ที่นี่อย่างเดียว ยังไม่ส่งจริงจนกว่าจะตั้ง SMTP)
@@ -340,6 +364,8 @@ model EmailLog {
 
   @@index([tenantId, createdAt])
   @@index([status, createdAt])
+
+  @@map("saas_EmailLog")
 }
 
 // ผลการรันงานตั้งเวลาครั้งล่าสุด (ดูในหลังบ้าน > สถานะระบบ)
@@ -351,12 +377,16 @@ model CronRun {
   lastSummary    Json?
   lastError      String?
   runCount       Int       @default(0)
+
+  @@map("saas_CronRun")
 }
 
 // ตัวนับเลขเอกสารเรียงต่อกัน
 model Counter {
   id    String @id @map("_id") // เช่น "INV-2611"
   value Int    @default(0)
+
+  @@map("saas_Counter")
 }
 
 // บันทึก data migration ที่รันแล้ว (ใช้โดย scripts/db/migrate.ts)
@@ -364,7 +394,7 @@ model DataMigration {
   id        String   @id @map("_id") // ชื่อไฟล์ เช่น "0001_plan_limits_numeric"
   appliedAt DateTime @default(now())
 
-  @@map("_migrations")
+  @@map("saas_migrations")
 }
 
 // jti ของ handoff token ที่ใช้ไปแล้ว (กันใช้ซ้ำ) ลบทิ้งได้หลังหมดอายุ
@@ -374,4 +404,6 @@ model UsedToken {
   usedAt    DateTime @default(now())
 
   @@index([expiresAt])
+
+  @@map("saas_UsedToken")
 }

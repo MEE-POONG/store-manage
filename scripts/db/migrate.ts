@@ -1,7 +1,7 @@
 /**
  * ตัวรัน data migration (Prisma + Mongo ไม่มี prisma migrate)
  * - อ่านไฟล์ใน prisma/data-migrations ที่ชื่อขึ้นต้นด้วยตัวเลข เช่น 0001_xxx.ts เรียงตามชื่อ
- * - ข้ามไฟล์ที่เคยรันแล้ว (บันทึกใน collection _migrations)
+ * - ข้ามไฟล์ที่เคยรันแล้ว (บันทึกใน collection saas_migrations)
  * - ไฟล์ที่รันแล้วห้ามแก้ ให้เขียนไฟล์ใหม่แทน
  * ใช้: npm run db:migrate   ดูสถานะอย่างเดียว: npm run db:migrate -- --status
  */

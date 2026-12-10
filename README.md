@@ -1,6 +1,6 @@
 # SabaiPOS — ระบบ POS ให้เช่าสำหรับร้านค้าไทย
 
-โปรเจกต์นี้มี 2 แอป (Next.js 15 + TypeScript + Tailwind) ใช้ MongoDB/Prisma คนละฐานข้อมูล คุยกันผ่านสัญญา v1 ([docs/pos-contract.yaml](docs/pos-contract.yaml))
+โปรเจกต์นี้มี 2 แอป (Next.js 15 + TypeScript + Tailwind) ใช้ MongoDB/Prisma คนละฐานข้อมูล คุยกันผ่านสัญญา v1 ([docs/pos-contract.yaml](docs/pos-contract.yaml)) ตั้งให้ใช้ฐานเดียวกันก็ได้ เพราะ collection ของเว็บเช่าแพลนขึ้นต้นด้วย `saas_` (ดู [docs/deploy.md](docs/deploy.md))
 
 | แอป | โฟลเดอร์ | ที่อยู่ (บนเครื่อง) | ฐานข้อมูล |
 | --- | --- | --- | --- |

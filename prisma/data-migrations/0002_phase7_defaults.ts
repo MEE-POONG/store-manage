@@ -9,11 +9,11 @@ const migration: DataMigration = {
   description: "ค่าเริ่มต้นของช่อง 2FA และการส่งอีเมลซ้ำ",
   async up(prisma) {
     await prisma.$runCommandRaw({
-      update: "AdminUser",
+      update: "saas_AdminUser",
       updates: [{ q: { recoveryCodes: { $exists: false } }, u: { $set: { recoveryCodes: [] } }, multi: true }],
     });
     await prisma.$runCommandRaw({
-      update: "EmailLog",
+      update: "saas_EmailLog",
       updates: [
         { q: { attempts: { $exists: false } }, u: { $set: { attempts: 0 } }, multi: true },
         { q: { retryable: { $exists: false } }, u: { $set: { retryable: true } }, multi: true },

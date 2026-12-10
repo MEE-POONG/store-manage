@@ -2,6 +2,8 @@
 
 คู่มือนี้พาตั้ง server ใหม่ทีละขั้นจนเปิดรับเงินจริงได้ ใช้คู่กับ [go-live-checklist.md](go-live-checklist.md)
 ระบบมี 2 แอปในโปรเจกต์เดียว ใช้ฐานข้อมูลแยกกัน คุยกันผ่านสัญญา v1 (`docs/pos-contract.yaml`) จึงแยกไปคนละเครื่องภายหลังได้
+
+**ใช้ฐานข้อมูลเดียวร่วมกันก็ได้ (ตั้งแต่ 2026-12-10):** collection ของเว็บเช่าแพลนทุกตัวขึ้นต้นด้วย `saas_` (ตั้งด้วย `@@map` ใน `prisma/schema.prisma` รวม `saas_migrations`) ส่วนของแอป POS ไม่มี prefix ชื่อจึงไม่ชนกัน ทั้งสองแอปไม่ใช้ collection ร่วมกันเลย ตั้ง `DATABASE_URL` และ `POS_DATABASE_URL` ชี้ฐานเดียวกันได้ (server ปัจจุบันใช้ฐาน `store-manage` บน DigitalOcean) ข้อควรรู้: `npm run db:backup` กับ `--pos` จะสำรองทั้งฐานเหมือนกัน
 - เว็บเช่าแพ็กเกจ (โฟลเดอร์หลัก) ค่าตั้ง `.env.local` (ตัวอย่าง `ops/env-production.example`)
 - แอป POS ของร้าน (`pos-app/`) ค่าตั้ง `pos-app/.env.local` (ตัวอย่าง `ops/env-pos-production.example`)
 

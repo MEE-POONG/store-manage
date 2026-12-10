@@ -9,7 +9,7 @@ const migration: DataMigration = {
   description: "ตั้ง refundedAmount = 0 ให้ payment เดิม",
   async up(prisma) {
     await prisma.$runCommandRaw({
-      update: "Payment",
+      update: "saas_Payment",
       updates: [{ q: { refundedAmount: { $exists: false } }, u: { $set: { refundedAmount: 0 } }, multi: true }],
     });
   },
