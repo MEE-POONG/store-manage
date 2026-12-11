@@ -152,7 +152,7 @@ export default function SignupForm({
   );
 
   return (
-    <form onSubmit={submit} noValidate className="mx-auto grid max-w-5xl gap-6 px-4 lg:grid-cols-[1fr_340px]">
+    <form onSubmit={submit} noValidate className="mx-auto grid max-w-5xl gap-6 px-4 lg:grid-cols-[1fr_340px] [&>*]:min-w-0">
       <div className="space-y-6">
         <div>
           <p className="text-sm font-bold text-emerald-600">
@@ -228,11 +228,16 @@ export default function SignupForm({
                   onChange={(e) => set("slug", slugInput(e.target.value))}
                   placeholder="somchai-mart"
                 />
-                <span className="flex items-center bg-slate-50 pr-3 text-sm text-slate-400">
+                <span className="hidden shrink-0 items-center bg-slate-50 pr-3 text-sm text-slate-400 sm:flex">
                   .{ROOT}
                   {port}
                 </span>
               </div>
+              {/* จอแคบ: ชื่อโดเมนยาวเกินช่อง แสดงลิงก์เต็มใต้ช่องแทน */}
+              <p className="mt-1 break-all text-xs text-slate-500 sm:hidden">
+                ลิงก์ร้าน: http://{v.slug || "ชื่อร้าน"}.{ROOT}
+                {port}
+              </p>
               <div className="mt-1.5 min-h-[20px] text-xs font-semibold">
                 {slugState.state === "checking" && (
                   <span className="inline-flex items-center gap-1 text-slate-500">

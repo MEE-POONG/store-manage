@@ -14,6 +14,7 @@ import { prisma } from "./prisma";
 export type MailKind =
   | "renewal_notice"
   | "renewal_bill"
+  | "renewal_reminder"
   | "payment_succeeded"
   | "payment_failed"
   | "past_due"

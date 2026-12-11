@@ -183,6 +183,7 @@ export async function settlePayment(charge: NormalizedCharge, source: Provider):
             currentPeriodEnd: periodEnd,
             failedAttempts: 0,
             noticeForPeriodEnd: null,
+            reminderForPeriodEnd: null,
             lastNoticeAt: null,
           },
         });
@@ -210,11 +211,16 @@ export async function settlePayment(charge: NormalizedCharge, source: Provider):
           ? `ค่าส่วนต่างอัปเกรดเป็นแพ็กเกจ ${planName} (${cycleTh}) ตามวันที่เหลือของรอบ ร้าน ${tenant.name}`
           : `ค่าบริการระบบ SabaiPOS แพ็กเกจ ${planName} (${cycleTh}) ร้าน ${tenant.name}`;
       const inv = await issueInvoice(tx, paid, tenant, desc, now);
-      if (kind !== "initial")
-        mail = {
-          subject: `ชำระเงินสำเร็จ ร้าน ${tenant.name} (${inv.number})`,
-          body: `ได้รับชำระ ${mailFmt.baht(paid.amount)} แล้ว\n${desc}\nใช้งานได้ถึง ${mailFmt.date(kind === "upgrade" ? periodEnd : periodEnd)}\nดูใบเสร็จ: ${appUrl(`/account/invoices/${inv.id}`)}`,
-        };
+      // ทุกการจ่าย (รวมสมัครครั้งแรก) ได้อีเมลพร้อมลิงก์ใบเสร็จ/ใบกำกับภาษี
+      mail = {
+        subject:
+          kind === "initial"
+            ? `ยินดีต้อนรับสู่ SabaiPOS ร้าน ${tenant.name} ชำระเงินสำเร็จ (${inv.number})`
+            : `ชำระเงินสำเร็จ ร้าน ${tenant.name} (${inv.number})`,
+        body: `ได้รับชำระ ${mailFmt.baht(paid.amount)} แล้ว\n${desc}\nใช้งานได้ถึง ${mailFmt.date(periodEnd)}${
+          kind === "initial" ? `\nระบบกำลังเตรียมร้านให้ เข้าใช้งานได้ที่ ${appUrl("/account")}` : ""
+        }\nดูใบเสร็จ/ใบกำกับภาษี: ${appUrl(`/account/invoices/${inv.id}`)}`,
+      };
       return outcome;
     })
   );

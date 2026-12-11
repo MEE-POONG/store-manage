@@ -187,6 +187,7 @@ model Subscription {
   price              Int? // สตางค์ต่อรอบที่ล็อกไว้ตอนสมัคร/เปลี่ยนแพลน (แก้ราคาแพลนแล้วร้านเดิมไม่เปลี่ยน)
   failedAttempts     Int           @default(0) // ตัดบัตรอัตโนมัติไม่ผ่านกี่ครั้งในรอบนี้
   noticeForPeriodEnd DateTime? // ส่งอีเมลแจ้งต่ออายุของรอบที่หมด ณ วันนี้แล้ว
+  reminderForPeriodEnd DateTime? // ส่งอีเมลเตือนใกล้ครบรอบ (ไม่เกิน 3 วัน) ของรอบที่หมด ณ วันนี้แล้ว
   lastNoticeAt       DateTime? // อีเมลเตือนค้างชำระครั้งล่าสุด
   canceledAt         DateTime?
   createdAt          DateTime      @default(now())

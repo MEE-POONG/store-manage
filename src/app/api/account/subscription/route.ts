@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
       case "cancel":
       case "undo_cancel": {
         const on = body.action === "cancel";
-        await prisma.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: on, noticeForPeriodEnd: null } });
+        await prisma.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: on, noticeForPeriodEnd: null, reminderForPeriodEnd: null } });
         if (on)
           await sendMail({
             to: ctx.tenant.owner.email, kind: "canceled", tenantId: tenant.id,

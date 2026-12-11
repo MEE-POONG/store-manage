@@ -12,6 +12,7 @@ import { appUrl, mailFmt, sendMail } from "./mail";
  *
  *  เหตุการณ์                  บัตร (บันทึกไว้)                  พร้อมเพย์ / ไม่มีบัตร
  *  ก่อนหมด 7 วัน              อีเมลแจ้งจะตัดเงิน                 อีเมลบิล + ลิงก์หน้าจ่าย
+ *  ก่อนหมด 3 วัน              อีเมลเตือนใกล้ครบรอบอีกครั้ง        อีเมลเตือนพร้อมลิงก์หน้าจ่าย
  *  ถึงวันหมด                  ตัดบัตรอัตโนมัติ                    ค้างชำระ (PAST_DUE) + อีเมล
  *  ตัดไม่ผ่าน                 PAST_DUE, ลองใหม่วันที่ 1, 3, 5      เตือนทุก 2 วัน
  *  ค้างเกิน BILLING_GRACE_DAYS ระงับร้าน (SUSPENDED, billing) + ส่งงาน suspend ให้ POS
@@ -22,6 +23,7 @@ import { appUrl, mailFmt, sendMail } from "./mail";
  */
 const DAY = 24 * 60 * 60 * 1000;
 export const NOTICE_DAYS = 7;
+export const REMINDER_DAYS = 3; // เตือนอีกครั้งเมื่อเหลือไม่เกิน 3 วัน
 const RETRY_OFFSETS_DAYS = [0, 1, 3, 5]; // ครั้งที่ 1 วันหมดอายุ แล้วลองใหม่วันที่ 1, 3, 5
 const REMIND_EVERY_DAYS = 2;
 const MIN_CHARGE = 2000; // Omise ตัดขั้นต่ำ 20 บาท
@@ -109,9 +111,29 @@ async function billOne(sub: SubWithTenant, now: Date, sum: BillingSummary) {
   const payUrl = appUrl(`/account/pay/${t.id}`);
   const autoCard = sub.paymentMethod === "CARD" && Boolean(reusableCustomer(activeProvider(), owner.providerCustomerId));
 
-  // 1) ยังไม่ถึงวันหมด: แจ้งล่วงหน้าครั้งเดียวต่อรอบ
+  // 1) ยังไม่ถึงวันหมด: แจ้งล่วงหน้า 7 วัน แล้วเตือนอีกครั้งเมื่อเหลือไม่เกิน 3 วัน (อย่างละครั้งต่อรอบ)
   if (end.getTime() > now.getTime()) {
-    if (sub.noticeForPeriodEnd?.getTime() === end.getTime()) return;
+    const noticed = sub.noticeForPeriodEnd?.getTime() === end.getTime();
+    const reminded = sub.reminderForPeriodEnd?.getTime() === end.getTime();
+    const nearEnd = end.getTime() - now.getTime() <= REMINDER_DAYS * DAY;
+    if (noticed && (reminded || !nearEnd)) return;
+    const daysLeft = Math.max(1, Math.ceil((end.getTime() - now.getTime()) / DAY));
+    if (noticed) {
+      await sendMail({
+        to: owner.email, kind: "renewal_reminder", tenantId: t.id,
+        subject: sub.cancelAtPeriodEnd
+          ? `ร้าน ${t.name} จะหยุดใช้งานในอีก ${daysLeft} วัน`
+          : `แพ็กเกจร้าน ${t.name} จะครบรอบในอีก ${daysLeft} วัน (${mailFmt.date(end)})`,
+        body: sub.cancelAtPeriodEnd
+          ? `คุณตั้งยกเลิกแพ็กเกจไว้ ร้านจะใช้งานได้ถึง ${mailFmt.date(end)}\nเปลี่ยนใจได้ที่ ${appUrl("/account")}`
+          : autoCard
+            ? `ระบบจะตัดบัตรที่บันทึกไว้ ${mailFmt.baht(term.amount)} สำหรับแพ็กเกจ ${term.planName} (${cycleTh(term.cycle)}) วันที่ ${mailFmt.date(end)}\nจัดการแพ็กเกจ/บัตรได้ที่ ${appUrl("/account")}`
+            : `ยอดชำระ ${mailFmt.baht(term.amount)} แพ็กเกจ ${term.planName} (${cycleTh(term.cycle)}) ยังไม่ได้ชำระ\nจ่ายด้วยพร้อมเพย์หรือบัตรได้ที่ ${payUrl}\nกรุณาชำระภายใน ${mailFmt.date(end)}`,
+      });
+      await prisma.subscription.update({ where: { id: sub.id }, data: { reminderForPeriodEnd: end } });
+      sum.notices++;
+      return;
+    }
     if (sub.cancelAtPeriodEnd) {
       await sendMail({
         to: owner.email, kind: "renewal_notice", tenantId: t.id,
@@ -131,7 +153,8 @@ async function billOne(sub: SubWithTenant, now: Date, sum: BillingSummary) {
         body: `ยอดชำระ ${mailFmt.baht(term.amount)} แพ็กเกจ ${term.planName} (${cycleTh(term.cycle)})\nจ่ายด้วยพร้อมเพย์หรือบัตรได้ที่ ${payUrl}\nกรุณาชำระภายใน ${mailFmt.date(end)}`,
       });
     }
-    await prisma.subscription.update({ where: { id: sub.id }, data: { noticeForPeriodEnd: end } });
+    // แจ้งครั้งแรกตอนเหลือไม่เกิน 3 วันอยู่แล้ว (เช่นเพิ่งสมัครรอบสั้น) ไม่ต้องเตือนซ้ำ
+    await prisma.subscription.update({ where: { id: sub.id }, data: { noticeForPeriodEnd: end, ...(nearEnd ? { reminderForPeriodEnd: end } : {}) } });
     sum.notices++;
     return;
   }
@@ -408,7 +431,7 @@ export async function scheduleChange(
   }
   await prisma.subscription.update({
     where: { id: sub.id },
-    data: { nextPlanCode: planCode === sub.planCode ? null : planCode, nextBillingCycle: cycle === sub.billingCycle ? null : cycle, noticeForPeriodEnd: null },
+    data: { nextPlanCode: planCode === sub.planCode ? null : planCode, nextBillingCycle: cycle === sub.billingCycle ? null : cycle, noticeForPeriodEnd: null, reminderForPeriodEnd: null },
   });
   await sendMail({
     to: tenant.owner.email, kind: "plan_changed", tenantId: tenant.id,

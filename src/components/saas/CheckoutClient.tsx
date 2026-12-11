@@ -206,7 +206,7 @@ export default function CheckoutClient({ order, config }: { order: OrderView; co
     "mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-mono outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20";
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-6 px-4 lg:grid-cols-[1fr_340px]">
+    <div className="mx-auto grid max-w-5xl gap-6 px-4 lg:grid-cols-[1fr_340px] [&>*]:min-w-0">
       <div>
         <p className="text-sm font-bold text-emerald-600">ขั้นตอนสุดท้าย</p>
         <h1 className="text-3xl font-extrabold tracking-tight">ชำระเงิน</h1>

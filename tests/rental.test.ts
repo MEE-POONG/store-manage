@@ -47,4 +47,8 @@ test("บั๊ก A-04/A-05: พิมพ์ slug ทีละตัวได�
   assert.ok(validateSlugFormat(slugInput("Shop_1")));
   assert.ok(validateSlugFormat(slugInput("store-management")));
   assert.ok(validateSlugFormat(slugInput("ab")));
+  // SU-03: ช่องว่างและตัวพิมพ์ใหญ่ไม่ถูกแปลงให้เงียบ ๆ ต้องขึ้นว่ารูปแบบผิด
+  assert.equal(slugInput("my shop"), "my shop");
+  assert.ok(validateSlugFormat(slugInput("my shop")));
+  assert.ok(validateSlugFormat(slugInput("MyShop")));
 });

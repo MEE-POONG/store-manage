@@ -14,11 +14,11 @@ export function normalizeSlug(input: string): string {
 }
 
 /**
- * ค่าในช่องขณะพิมพ์: แปลงแค่ตัวพิมพ์ใหญ่และช่องว่าง ไม่ตัดขีด/ตัวอักษรที่ใช้ไม่ได้ทิ้ง
- * (normalizeSlug ตัดขีดท้ายทุกครั้งที่กดแป้น จึงพิมพ์ "mt-shop1" ไม่ได้) ให้ validateSlugFormat บอกว่าผิดตรงไหนแทน
+ * ค่าในช่องขณะพิมพ์: เก็บตามที่ผู้ใช้พิมพ์ (จำกัดความยาวอย่างเดียว) ไม่แปลงช่องว่าง/ตัวพิมพ์ใหญ่ให้เงียบ ๆ
+ * เพื่อให้ validateSlugFormat บอกว่าผิดตรงไหน และชื่อที่ได้ตรงกับที่ผู้ใช้เห็นและยืนยันเอง
  */
 export function slugInput(input: string): string {
-  return input.toLowerCase().replace(/\s+/g, "-").slice(0, 40);
+  return input.slice(0, 40);
 }
 
 /** คืนข้อความผิดพลาด หรือ null ถ้ารูปแบบถูกต้อง */

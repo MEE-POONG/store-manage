@@ -107,7 +107,7 @@ export function coerceSignup(body: Record<string, unknown>): SignupInput {
   return {
     plan,
     billingCycle: body.billingCycle === "yearly" ? "yearly" : "monthly",
-    slug: str(body.slug, 60).toLowerCase(), // ตรวจรูปแบบใน validateStep1 (ไม่แก้ค่าที่ผู้ใช้ยืนยันแล้ว)
+    slug: str(body.slug, 60), // ตรวจรูปแบบใน validateStep1 (ไม่แก้ค่าที่ผู้ใช้ยืนยันแล้ว)
     ownerName: str(body.ownerName, 100),
     email: str(body.email, 200).toLowerCase(),
     ownerPhone: digits(str(body.ownerPhone, 30)),
